@@ -150,6 +150,26 @@
           body: JSON.stringify({ password: $('new-password').value }) });
         $('new-password').value = '';
         toast('رمز ذخیره شد. از اجرای بعد، برنامه رمز می‌خواهد.');
+      } else if (act === 'online-save') {
+        const r = await api('/api/settings/online', {
+          method: 'POST',
+          body: JSON.stringify({
+            enabled: $('online-enabled').checked,
+            base_url: $('online-base').value.trim() || 'https://api.openai.com/v1',
+            model: $('online-model').value.trim() || 'gpt-4o-mini',
+            api_key: $('online-key').value.trim() }) });
+        $('online-key').value = '';
+        toast(r.enabled ? 'حالت آنلاین فعال شد.' : 'تنظیمات آنلاین ذخیره شد.');
+        showOnlineState(r);
+      } else if (act === 'case-online') {
+        const cases = await api('/api/cases');
+        const cur = cases.find((c) => c.id === cid);
+        const target = !(cur && cur.online_allowed);
+        if (target && !confirm('⚠️ با این کار، بخش‌هایی از اسناد این پرونده در حالت آنلاین به اینترنت فرستاده می‌شود. این پرونده حساس نیست؟')) return;
+        const r = await api(`/api/cases/${cid}/online`, {
+          method: 'POST', body: JSON.stringify({ allowed: target }) });
+        toast(r.online_allowed ? 'آنلاین برای این پرونده مجاز شد.' : 'آنلاین برای این پرونده بسته شد.');
+        loadOnline();
       } else if (act === 'update-check') {
         const r = await api('/api/system/update-check');
         $('update-result').textContent = r.update_available
@@ -157,6 +177,30 @@
           : (r.message || `نسخه فعلی (${r.current}) به‌روز است.`);
       }
     } catch (e) { toast(e.message); }
+  }
+
+  function showOnlineState(r) {
+    $('online-state').textContent = r.enabled
+      ? `حالت آنلاین روشن است — مدل: ${r.model} — کلید: ${r.has_key ? 'وارد شده' : 'وارد نشده'}`
+      : 'حالت آنلاین خاموش است؛ برنامه کاملاً آفلاین کار می‌کند.';
+  }
+
+  async function loadOnline() {
+    try {
+      const r = await api('/api/settings/online');
+      $('online-enabled').checked = r.enabled;
+      $('online-base').value = r.base_url;
+      $('online-model').value = r.model;
+      showOnlineState(r);
+      const cid = caseId();
+      if (cid) {
+        const cases = await api('/api/cases');
+        const cur = cases.find((c) => c.id === cid);
+        $('btn-case-online').textContent = cur && cur.online_allowed
+          ? '🌐 آنلاین برای این پرونده: مجاز است (برای بستن بزنید)'
+          : 'اجازه آنلاین برای این پرونده';
+      }
+    } catch (e) { /* settings are best-effort */ }
   }
 
   async function listBackups() {
@@ -175,7 +219,7 @@
       if (nav) nav.classList.toggle('active', v === view);
     });
     if (view === 'calendar') renderCalendar();
-    if (view === 'tools') { fillDocSelectors(); listBackups(); }
+    if (view === 'tools') { fillDocSelectors(); listBackups(); loadOnline(); }
   }
 
   document.addEventListener('DOMContentLoaded', async () => {

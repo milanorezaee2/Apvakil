@@ -208,7 +208,9 @@
       if (extra.mode) {
         const m = document.createElement('span');
         m.className = 'chip mode';
-        m.textContent = extra.mode === 'llm' ? 'پاسخ مدل محلی' : 'حالت استخراجی (بدون مدل)';
+        m.textContent = extra.mode === 'llm' ? 'پاسخ مدل محلی'
+          : extra.mode === 'online' ? '☁️ پاسخ آنلاین'
+          : 'حالت استخراجی (بدون مدل)';
         wrap.appendChild(m);
       }
       (extra.sources || []).forEach((s) => {

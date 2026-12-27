@@ -97,6 +97,10 @@ def init_storage() -> None:
     VAULT_DIR.mkdir(parents=True, exist_ok=True)
     with conn() as c:
         c.executescript(SCHEMA)
+        cols = [r[1] for r in c.execute("PRAGMA table_info(cases)")]
+        if "online_allowed" not in cols:
+            c.execute("ALTER TABLE cases ADD COLUMN online_allowed "
+                      "INTEGER DEFAULT 0")
 
 
 def touch_case(c: sqlite3.Connection, case_id: int) -> None:
@@ -266,6 +270,71 @@ class Retriever:
 
 retriever = Retriever()
 
+# ------------------------------------------------------- online (opt-in)
+def _setting(c: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def online_config(c: sqlite3.Connection) -> dict:
+    return {
+        "enabled": _setting(c, "online_enabled", "0") == "1",
+        "base_url": _setting(c, "online_base_url", "https://api.openai.com/v1"),
+        "model": _setting(c, "online_model", "gpt-4o-mini"),
+        "has_key": bool(_setting(c, "online_api_key")),
+        "_key": _setting(c, "online_api_key"),
+    }
+
+
+def case_online_allowed(c: sqlite3.Connection, case_id: int | None) -> bool:
+    if not case_id:
+        return False
+    row = c.execute("SELECT online_allowed FROM cases WHERE id=?",
+                    (case_id,)).fetchone()
+    return bool(row and row[0])
+
+
+def engine_for(case_id: int | None) -> str:
+    """Pick the answering engine: 'online' only when the user enabled it
+    AND allowed this case; otherwise local Ollama, otherwise extractive."""
+    with conn() as c:
+        cfg = online_config(c)
+        allowed = case_online_allowed(c, case_id)
+    if cfg["enabled"] and cfg["has_key"] and allowed:
+        return "online"
+    status = ollama_status()
+    if status["available"] and status["model_present"]:
+        return "llm"
+    return "extractive"
+
+
+def cloud_answer(query: str, sources: list[dict],
+                 cfg: dict) -> str | None:
+    """OpenAI-compatible chat completion. Only called in online mode."""
+    context = "\n\n".join(
+        f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
+        for s in sources)
+    messages = [
+        {"role": "system", "content":
+         "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر پاسخ بده. "
+         "اگر پاسخ در منابع نیست، صریحاً بگو «در اسناد یافت نشد». نام فایل و "
+         "شماره صفحه را ذکر کن. به فارسی پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
+        {"role": "user", "content": f"منابع:\n{context}\n\nپرسش: {query}"},
+    ]
+    payload = json.dumps({"model": cfg["model"], "messages": messages,
+                          "temperature": 0.7}).encode("utf-8")
+    req = urllib.request.Request(
+        cfg["base_url"].rstrip("/") + "/chat/completions", data=payload,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg['_key']}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+
+
 # ------------------------------------------------------------------ LLM
 def ollama_status() -> dict:
     try:
@@ -400,6 +469,53 @@ async def session_guard(request: Request, call_next):
                 {"detail": "برای استفاده از برنامه، کد فعال‌سازی لازم است.",
                  "code": "LICENSE_REQUIRED"}, status_code=403)
     return await call_next(request)
+
+
+@app.get("/api/settings/online")
+def online_settings_get():
+    with conn() as c:
+        cfg = online_config(c)
+    return {"enabled": cfg["enabled"], "base_url": cfg["base_url"],
+            "model": cfg["model"], "has_key": cfg["has_key"]}
+
+
+class OnlineIn(BaseModel):
+    enabled: bool = False
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "gpt-4o-mini"
+    api_key: str = ""  # empty keeps the stored key
+
+
+@app.post("/api/settings/online")
+def online_settings_set(body: OnlineIn):
+    with conn() as c:
+        values = {"online_enabled": "1" if body.enabled else "0",
+                  "online_base_url": body.base_url,
+                  "online_model": body.model}
+        if body.api_key:
+            values["online_api_key"] = body.api_key
+        for k, v in values.items():
+            c.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (k, v))
+    _audit(None, "online_settings",
+           "حالت آنلاین " + ("فعال" if body.enabled else "غیرفعال") + " شد")
+    return online_settings_get()
+
+
+class CaseOnlineIn(BaseModel):
+    allowed: bool
+
+
+@app.post("/api/cases/{case_id}/online")
+def case_online_set(case_id: int, body: CaseOnlineIn):
+    with conn() as c:
+        c.execute("UPDATE cases SET online_allowed=? WHERE id=?",
+                  (1 if body.allowed else 0, case_id))
+    _audit(case_id, "case_online",
+           "اجازه حالت آنلاین برای پرونده " +
+           ("داده" if body.allowed else "برداشته") + " شد")
+    return {"case_id": case_id, "online_allowed": body.allowed}
 
 
 @app.get("/api/license/status")
@@ -719,8 +835,54 @@ def chat_stream(body: ChatIn):
              "needs_ocr": needs_ocr}, ensure_ascii=False) + "\n\n"
         answer_parts: list[str] = []
         mode = "extractive"
-        status = ollama_status()
         streamed = False
+        if sources and engine_for(body.case_id) == "online":
+            with conn() as c:
+                cfg = online_config(c)
+            context = "\n\n".join(
+                f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
+                for s in sources)
+            payload = json.dumps({
+                "model": cfg["model"], "stream": True, "temperature": 0.7,
+                "messages": [
+                    {"role": "system", "content":
+                     "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر "
+                     "پاسخ بده. اگر پاسخ در منابع نیست، صریحاً بگو «در اسناد "
+                     "یافت نشد». نام فایل و شماره صفحه را ذکر کن. به فارسی "
+                     "پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
+                    {"role": "user",
+                     "content": f"منابع:\n{context}\n\nپرسش: {body.query}"}],
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                cfg["base_url"].rstrip("/") + "/chat/completions",
+                data=payload,
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {cfg['_key']}"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    for line in resp:
+                        text_line = line.decode("utf-8").strip()
+                        if not text_line.startswith("data:"):
+                            continue
+                        data_str = text_line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(data_str)
+                            delta = obj["choices"][0].get("delta", {}) \
+                                .get("content", "")
+                        except Exception:
+                            continue
+                        if delta:
+                            streamed = True
+                            mode = "online"
+                            answer_parts.append(delta)
+                            yield "data: " + json.dumps(
+                                {"type": "delta", "text": delta},
+                                ensure_ascii=False) + "\n\n"
+            except Exception:
+                streamed = False  # fall through to local/extractive
+        status = ollama_status()
         if sources and status["available"] and status["model_present"]:
             context = "\n\n".join(
                 f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
@@ -793,9 +955,16 @@ def chat(body: ChatIn):
         _save_chat(body.case_id, "bot", "در اسناد یافت نشد.", "none", [])
         return {"answer": "در اسناد یافت نشد.", "sources": [], "mode": "none",
                 "needs_ocr": needs_ocr}
-    status = ollama_status()
     answer, mode = None, "extractive"
-    if status["available"] and status["model_present"]:
+    engine = engine_for(body.case_id)
+    if engine == "online":
+        with conn() as c:
+            cfg = online_config(c)
+        answer = cloud_answer(body.query, sources, cfg)
+        if answer:
+            mode = "online"
+    if not answer and engine in ("llm", "online"):
+        # online failure falls back to the local model automatically
         answer = llm_answer(body.query, sources)
         if answer:
             mode = "llm"

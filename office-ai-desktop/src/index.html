@@ -48,6 +48,8 @@
       <nav id="view-nav">
         <button id="nav-chat" class="nav-btn active">💬 گفت‌وگو</button>
         <button id="nav-prevention" class="nav-btn">🛡️ موتور پیشگیری <span id="alert-badge" class="badge hidden">۰</span></button>
+        <button id="nav-calendar" class="nav-btn">📅 تقویم</button>
+        <button id="nav-tools" class="nav-btn">🧰 ابزارها</button>
       </nav>
 
       <section class="card">
@@ -86,6 +88,78 @@
       <section id="view-prevention" class="view hidden">
         <div id="prevention-root"></div>
       </section>
+
+      <!-- Jalali calendar view -->
+      <section id="view-calendar" class="view hidden">
+        <div class="cal-head">
+          <button id="cal-prev">ماه قبل ›</button>
+          <h3 id="cal-title"></h3>
+          <button id="cal-next">‹ ماه بعد</button>
+        </div>
+        <div id="calendar-grid"></div>
+        <div id="cal-day-detail" class="pv-card"></div>
+      </section>
+
+      <!-- Tools view: AI tools, reports, backup, password, online, updates -->
+      <section id="view-tools" class="view hidden">
+        <div class="pv-card">
+          <h3>🤖 ابزارهای هوش مصنوعی <span class="muted">(نسخه حرفه‌ای)</span></h3>
+          <select id="tool-doc"></select>
+          <div class="tool-row">
+            <button data-tool="summarize">✍️ خلاصه کردن سند</button>
+            <button data-tool="ocr">📄 خواندن اسکن (OCR)</button>
+          </div>
+          <div class="tool-row">
+            <select id="cmp-a"></select><select id="cmp-b"></select>
+            <button data-tool="compare">🔍 مقایسه دو سند</button>
+          </div>
+          <div class="tool-row">
+            <select id="letter-kind">
+              <option value="payment_warning">نامه یادآوری پرداخت</option>
+              <option value="follow_up">نامه پیگیری مهلت</option>
+              <option value="delivery_request">نامه درخواست تحویل</option>
+            </select>
+            <input id="letter-title" placeholder="موضوع / عنوان مهلت">
+            <button data-tool="letter">📝 ساختن پیش‌نویس نامه</button>
+          </div>
+          <pre id="tool-output"></pre>
+        </div>
+        <div class="pv-card">
+          <h3>📑 گزارش‌ها <span class="muted">(نسخه حرفه‌ای)</span></h3>
+          <button data-tool="excel">دانلود گزارش Excel</button>
+          <button data-tool="print">گزارش چاپی (PDF)</button>
+        </div>
+        <div class="pv-card">
+          <h3>💾 نسخه پشتیبان</h3>
+          <button data-tool="backup">ساختن پشتیبان الان</button>
+          <ul id="backup-list" class="list"></ul>
+        </div>
+        <div class="pv-card">
+          <h3>🔐 رمز ورود برنامه</h3>
+          <input id="new-password" type="password" placeholder="رمز جدید (دست‌کم ۴ نویسه)">
+          <button data-tool="set-password">ذخیره رمز</button>
+          <p class="muted">با رمز، هر بار برنامه باز شود اول رمز می‌خواهد.</p>
+        </div>
+        <div class="pv-card">
+          <h3>🌐 حالت آنلاین (اختیاری)</h3>
+          <p class="muted">⚠️ در حالت آنلاین، بخش‌هایی از اسناد برای پاسخ‌گویی به اینترنت فرستاده می‌شود.
+            فقط برای پرونده‌هایی فعال کنید که حساس نیستند. پیش‌فرض برنامه همیشه آفلاین است.</p>
+          <label><input type="checkbox" id="online-enabled" style="width:auto"> فعال کردن حالت آنلاین</label>
+          <input id="online-base" dir="ltr" placeholder="https://api.openai.com/v1" value="https://api.openai.com/v1">
+          <input id="online-model" dir="ltr" placeholder="gpt-4o-mini" value="gpt-4o-mini">
+          <input id="online-key" type="password" dir="ltr" placeholder="API Key (خالی = بدون تغییر)">
+          <div class="tool-row">
+            <button data-tool="online-save">ذخیره تنظیمات آنلاین</button>
+            <button data-tool="case-online" id="btn-case-online">اجازه آنلاین برای این پرونده</button>
+          </div>
+          <p id="online-state" class="muted"></p>
+        </div>
+        <div class="pv-card">
+          <h3>🔄 به‌روزرسانی</h3>
+          <button data-tool="update-check">بررسی نسخه جدید</button>
+          <p id="update-result" class="muted"></p>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -96,6 +170,16 @@
     <span class="statusbar-spacer"></span>
     <span>داده‌ها: %LOCALAPPDATA%\OfficeAssistant\data</span>
   </footer>
+
+  <!-- Password lock overlay -->
+  <div id="auth-overlay" class="hidden">
+    <div class="license-box">
+      <h2>🔐 برنامه قفل است</h2>
+      <p>رمز ورود را وارد کنید:</p>
+      <input id="auth-password" type="password" placeholder="رمز ورود">
+      <button id="btn-auth-login" class="primary block">باز کردن</button>
+    </div>
+  </div>
 
   <!-- Activation overlay: shown until a license key or trial covers today -->
   <div id="license-overlay" class="hidden">
