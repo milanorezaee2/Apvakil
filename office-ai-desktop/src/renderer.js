@@ -229,7 +229,8 @@
       div.appendChild(wrap);
     }
     $('chat-messages').appendChild(div);
-    $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+    const sc = $('chat-scroll') || $('chat-messages');
+    sc.scrollTop = sc.scrollHeight;
     return div;
   }
 
@@ -238,6 +239,8 @@
     const q = $('chat-input').value.trim();
     if (!q) return;
     $('chat-input').value = '';
+    const hero = $('chat-hero');
+    if (hero) hero.classList.add('hidden');
     addMessage('user', q);
     const bubble = addMessage('bot', 'در حال جست‌وجو در اسناد…');
     let textNode = bubble.firstChild;
@@ -269,7 +272,8 @@
             if (!started) { textNode.textContent = ''; started = true; }
             answer += obj.text;
             textNode.textContent = answer;
-            $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+            const sc = $('chat-scroll') || $('chat-messages');
+            sc.scrollTop = sc.scrollHeight;
           } else if (obj.type === 'done' && meta) {
             meta.mode = obj.mode;
           }
@@ -302,6 +306,8 @@
   async function loadChatHistory() {
     const box = $('chat-messages');
     box.innerHTML = '';
+    const hero = $('chat-hero');
+    if (hero) hero.classList.toggle('hidden', !!currentCaseId);
     if (!currentCaseId) return;
     try {
       const items = await api(`/api/cases/${currentCaseId}/chat`);
@@ -481,6 +487,14 @@
       });
     };
     $('chat-form').addEventListener('submit', sendChat);
+    document.querySelectorAll('.chip-q[data-q]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        $('chat-input').value = chip.dataset.q;
+        $('chat-form').requestSubmit();
+      });
+    });
+    const heroSample = $('hero-sample');
+    if (heroSample) heroSample.addEventListener('click', createSample);
     $('nav-chat').onclick = () => switchView('chat');
     $('nav-prevention').onclick = () => switchView('prevention');
     if (window.assistantAPI && window.assistantAPI.onBackendStatus) {
