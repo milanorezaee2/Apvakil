@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS receivables(id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER, amount INTEGER, amount_text TEXT, currency TEXT,
   due_date TEXT, status TEXT DEFAULT 'unpaid', source_document_id INTEGER);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS audit_events(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER, event TEXT, detail TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS chat_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER, role TEXT, text TEXT, mode TEXT, sources TEXT,
   created_at TEXT);
@@ -355,6 +357,7 @@ def seed_sample(c: sqlite3.Connection) -> dict:
         except HTTPException:
             pass  # already seeded
     prevention.extract_candidates(c, case_id)
+    _audit(case_id, "document_added", "پرونده نمونه ساخته شد", db=c)
     return {"case_id": case_id, "documents": docs}
 
 
@@ -419,6 +422,7 @@ def license_activate(body: ActivateIn):
         result = license_mod.activate(c, body.key)
     if not result["ok"]:
         raise HTTPException(400, result["error"])
+    _audit(None, "license_activated", "برنامه با کد فعال‌سازی باز شد")
     return result["status"]
 
 
@@ -524,7 +528,99 @@ async def upload_document(case_id: int, file: UploadFile = File(...)):
             raise HTTPException(
                 415, "فرمت پشتیبانی نمی‌شود (PDF, DOCX, XLSX, TXT)")
         extraction = prevention.extract_candidates(c, case_id)
+    _audit(case_id, "document_added", f"سند «{file.filename}» بارگذاری شد", db=c)
     return {**doc, "extraction": extraction}
+
+
+@app.get("/api/documents/{doc_id}/file")
+def document_file(doc_id: int):
+    """View/download the original uploaded file (decrypted on the fly)."""
+    from fastapi.responses import Response
+    with conn() as c:
+        row = c.execute("SELECT * FROM documents WHERE id=?",
+                        (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "سند یافت نشد")
+    vault_file = next(VAULT_DIR.glob(f"{row['sha256']}.*"), None)
+    if not vault_file:
+        raise HTTPException(404, "فایل اصلی یافت نشد")
+    media = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
+             ".docx": "application/vnd.openxmlformats-officedocument."
+                      "wordprocessingml.document",
+             ".xlsx": "application/vnd.openxmlformats-officedocument."
+                      "spreadsheetml.sheet"}.get(vault_file.suffix.lower(),
+                                                 "application/octet-stream")
+    data = crypto_vault.decrypt_bytes(DATA_DIR, vault_file.read_bytes())
+    from urllib.parse import quote
+    return Response(content=data, media_type=media, headers={
+        "Content-Disposition":
+            f"inline; filename*=UTF-8''{quote(row['filename'])}"})
+
+
+class DeadlineIn(BaseModel):
+    title: str
+    due_date: str  # Gregorian ISO, e.g. 2027-03-06
+    assignee: str | None = None
+
+
+@app.post("/api/cases/{case_id}/deadlines")
+def create_deadline(case_id: int, body: DeadlineIn):
+    with conn() as c:
+        jalali = prevention.gregorian_to_jalali(
+            datetime.fromisoformat(body.due_date).date())
+        cur = c.execute(
+            "INSERT INTO deadlines(case_id,title,due_date,due_jalali,status,"
+            "assignee,source_document_id,created_at) VALUES(?,?,?,?,'confirmed',"
+            "?,NULL,?)",
+            (case_id, body.title, body.due_date, jalali, body.assignee,
+             datetime.now().isoformat(timespec="seconds")))
+        touch_case(c, case_id)
+        _audit(case_id, "deadline_added", f"مهلت دستی «{body.title}» ساخته شد", db=c)
+        return {"id": cur.lastrowid,
+                "dashboard": prevention.build_dashboard(c, case_id)}
+
+
+class DeadlineEdit(BaseModel):
+    title: str | None = None
+    due_date: str | None = None
+    assignee: str | None = None
+
+
+@app.put("/api/deadlines/{deadline_id}")
+def edit_deadline(deadline_id: int, body: DeadlineEdit):
+    with conn() as c:
+        row = c.execute("SELECT * FROM deadlines WHERE id=?",
+                        (deadline_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "مهلت یافت نشد")
+        jalali = row["due_jalali"]
+        if body.due_date:
+            jalali = prevention.gregorian_to_jalali(
+                datetime.fromisoformat(body.due_date).date())
+        c.execute(
+            "UPDATE deadlines SET title=?, due_date=?, due_jalali=?, "
+            "assignee=? WHERE id=?",
+            (body.title or row["title"], body.due_date or row["due_date"],
+             jalali, body.assignee if body.assignee is not None
+             else row["assignee"], deadline_id))
+        touch_case(c, row["case_id"])
+        _audit(row["case_id"], "deadline_edited",
+               f"مهلت «{body.title or row['title']}» ویرایش شد", db=c)
+        return {"updated": True,
+                "dashboard": prevention.build_dashboard(c, row["case_id"])}
+
+
+@app.delete("/api/deadlines/{deadline_id}")
+def remove_deadline(deadline_id: int):
+    with conn() as c:
+        row = c.execute("SELECT case_id, title FROM deadlines WHERE id=?",
+                        (deadline_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "مهلت یافت نشد")
+        c.execute("DELETE FROM deadlines WHERE id=?", (deadline_id,))
+        _audit(row[0], "deadline_deleted", f"مهلت «{row[1]}» حذف شد", db=c)
+        return {"deleted": True,
+                "dashboard": prevention.build_dashboard(c, row[0])}
 
 
 @app.delete("/api/documents/{doc_id}")
@@ -539,6 +635,33 @@ def delete_document(doc_id: int):
 def create_sample(case_id: int | None = None):
     with _lock, conn() as c:
         return seed_sample(c)
+
+
+def _audit(case_id: int | None, event: str, detail: str = "",
+           db: sqlite3.Connection | None = None) -> None:
+    """Activity log WITHOUT document text (privacy rule)."""
+    sql = ("INSERT INTO audit_events(case_id,event,detail,created_at) "
+           "VALUES(?,?,?,?)")
+    params = (case_id, event, detail,
+              datetime.now().isoformat(timespec="seconds"))
+    try:
+        if db is not None:
+            db.execute(sql, params)
+        else:
+            with conn() as c:
+                c.execute(sql, params)
+    except Exception:
+        pass
+
+
+@app.get("/api/cases/{case_id}/audit")
+def audit_list(case_id: int):
+    with conn() as c:
+        rows = c.execute(
+            "SELECT event,detail,created_at FROM audit_events "
+            "WHERE case_id=? OR case_id IS NULL ORDER BY id DESC LIMIT 100",
+            (case_id,)).fetchall()
+    return [{"event": r[0], "detail": r[1], "created_at": r[2]} for r in rows]
 
 
 def _save_chat(case_id: int | None, role: str, text: str,
@@ -726,6 +849,9 @@ def confirm_deadline(deadline_id: int, body: ConfirmIn):
                  datetime.now().isoformat(timespec="seconds")))
             task_id = cur.lastrowid
         touch_case(c, row["case_id"])
+        _audit(row["case_id"], "deadline_confirmed",
+               f"مهلت «{row['title']}» تأیید شد"
+               + (f" — مسئول: {body.assignee}" if body.assignee else ""), db=c)
         return {"confirmed": True, "task_id": task_id,
                 "dashboard": prevention.build_dashboard(c, row["case_id"])}
 
@@ -771,6 +897,7 @@ def done_task(task_id: int):
             raise HTTPException(404, "وظیفه یافت نشد")
         c.execute("UPDATE tasks SET status='done' WHERE id=?", (task_id,))
         touch_case(c, row[0])
+        _audit(row[0], "task_done", f"وظیفه #{task_id} انجام شد", db=c)
         return {"done": True, "dashboard": prevention.build_dashboard(c, row[0])}
 
 
@@ -783,6 +910,7 @@ def pay_receivable(recv_id: int):
             raise HTTPException(404, "مبلغ یافت نشد")
         c.execute("UPDATE receivables SET status='paid' WHERE id=?", (recv_id,))
         touch_case(c, row[0])
+        _audit(row[0], "receivable_paid", f"دریافتنی #{recv_id} پرداخت شد", db=c)
         return {"paid": True, "dashboard": prevention.build_dashboard(c, row[0])}
 
 

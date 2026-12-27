@@ -138,6 +138,22 @@
       const li = document.createElement('li');
       li.innerHTML = `<span>${d.filename}<br><span class="doc-meta">${fa(d.chunk_count)} بخش — صفحات: ${fa(d.pages_without_text)} بدون متن</span>
         ${d.pages_without_text > 0 ? '<br><span class="ocr-flag">⚠️ صفحه اسکن‌شده: نیازمند OCR است (متن قابل استخراج نیست)</span>' : ''}</span>`;
+      const view = document.createElement('button');
+      view.textContent = '👁 مشاهده';
+      view.title = 'دیدن فایل اصلی';
+      view.onclick = async (ev) => {
+        ev.stopPropagation();
+        try {
+          const headers = {};
+          if (session.token) headers['X-Session-Token'] = session.token;
+          const res = await fetch(`${session.baseUrl}/api/documents/${d.id}/file`,
+            { headers });
+          if (!res.ok) throw new Error('باز نشد');
+          const url = URL.createObjectURL(await res.blob());
+          window.open(url, '_blank');
+        } catch (e) { toast(e.message); }
+      };
+      li.appendChild(view);
       const del = document.createElement('button');
       del.className = 'del'; del.textContent = '🗑';
       del.onclick = async (ev) => {
@@ -321,9 +337,65 @@
     const dash = await api(`/api/cases/${currentCaseId}/prevention`);
     window.PreventionView.render(root, dash, { onAction });
     refreshPreventionBadge();
+    loadAudit();
+  }
+
+  const AUDIT_FA = {
+    document_added: 'بارگذاری سند', deadline_confirmed: 'تأیید مهلت',
+    deadline_added: 'ساخت مهلت دستی', deadline_edited: 'ویرایش مهلت',
+    deadline_deleted: 'حذف مهلت', task_done: 'انجام وظیفه',
+    receivable_paid: 'ثبت پرداخت', license_activated: 'فعال‌سازی برنامه',
+  };
+
+  async function loadAudit() {
+    const el = $('audit-list');
+    if (!el || !currentCaseId) return;
+    try {
+      const items = await api(`/api/cases/${currentCaseId}/audit`);
+      el.innerHTML = items.length ? items.map((i) =>
+        `<div>• ${AUDIT_FA[i.event] || i.event} — ${i.detail || ''} <span class="muted">(${i.created_at.replace('T', ' ')})</span></div>`).join('')
+        : '<span class="muted">هنوز رویدادی ثبت نشده است.</span>';
+    } catch (e) { /* audit is best-effort */ }
   }
 
   async function onAction(act, id, assignee) {
+    if (act === 'task-create') {
+      const title = $('tk-title').value.trim();
+      if (!title) return toast('عنوان وظیفه را بنویسید.');
+      const r = await api(`/api/cases/${currentCaseId}/tasks`, {
+        method: 'POST',
+        body: JSON.stringify({ title, assignee: $('tk-asg').value.trim(),
+                               due_date: $('tk-date').value || null }) });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
+    if (act === 'deadline-add') {
+      const title = $('dl-title').value.trim();
+      const due = $('dl-date').value;
+      if (!title || !due) return toast('عنوان و تاریخ مهلت لازم است.');
+      const r = await api(`/api/cases/${currentCaseId}/deadlines`, {
+        method: 'POST',
+        body: JSON.stringify({ title, due_date: due,
+                               assignee: $('dl-asg').value.trim() || null }) });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
+    if (act === 'deadline-edit') {
+      const title = prompt('عنوان جدید مهلت:');
+      if (title === null) return;
+      const due = prompt('تاریخ جدید (میلادی، مثل 2027-03-06) — خالی یعنی بدون تغییر:');
+      const r = await api(`/api/deadlines/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ title: title || null, due_date: due || null }) });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
+    if (act === 'deadline-delete') {
+      if (!confirm('این مهلت حذف شود؟')) return;
+      const r = await api(`/api/deadlines/${id}`, { method: 'DELETE' });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
     const paths = {
       confirm: () => api(`/api/deadlines/${id}/confirm`, {
         method: 'POST', body: JSON.stringify({ assignee: assignee || null }) }),

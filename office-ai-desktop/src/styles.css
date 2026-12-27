@@ -1,8 +1,19 @@
 /* Persian RTL desktop UI — real desktop-app chrome, frameless window. */
+/* Vazirmatn (OFL-1.1, see assets/fonts/LICENSE.txt) bundled for offline use. */
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/static/assets/fonts/Vazirmatn-Regular.woff2") format("woff2");
+  font-weight: 400; font-display: swap;
+}
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/static/assets/fonts/Vazirmatn-Bold.woff2") format("woff2");
+  font-weight: 700; font-display: swap;
+}
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
-  font-family: Tahoma, "Segoe UI", "Vazirmatn", sans-serif;
+  font-family: "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
   background: #0f172a; color: #0f172a; display: flex; flex-direction: column;
   font-size: 14px; overflow: hidden;
 }

@@ -79,23 +79,53 @@ def _sign(payload_b64: str) -> str:
     return base64.b32encode(sig).decode().rstrip("=")[:24]
 
 
+_EPOCH = date(2024, 1, 1)
+_PLANS = {"standard": 0, "pro": 1}
+
+
 def make_key(machine: str, customer: str = "", plan: str = "standard",
              days: int | None = None) -> str:
-    """Seller-side: build an activation key for one machine code."""
+    """Seller-side: build a SHORT activation key (v2 binary format, ~40
+    chars) for one machine code. `customer` is only a seller-side label."""
+    machine_bytes = bytes.fromhex(machine.replace("-", "").strip().upper())
+    expiry_days = 0xFFFF if not days else (date.today() - _EPOCH).days + days
+    payload = bytes([0x02]) + machine_bytes \
+        + expiry_days.to_bytes(2, "big") \
+        + bytes([_PLANS.get(plan, 0)])
+    sig = hmac.new(SECRET, payload, hashlib.sha256).digest()[:10]
+    token = base64.b32encode(payload + sig).decode().rstrip("=")
+    grouped = "-".join(token[i:i + 5] for i in range(0, len(token), 5))
+    return f"OA2-{grouped}"
+
+
+def _verify_v2(compact: str, machine: str | None) -> dict | None:
+    try:
+        raw = base64.b32decode(compact + "=" * (-len(compact) % 8))
+        payload, sig = raw[:12], raw[12:]
+        expected = hmac.new(SECRET, payload, hashlib.sha256).digest()[:10]
+        if not hmac.compare_digest(sig, expected):
+            return None
+        machine_hex = payload[1:9].hex().upper()
+        expiry_days = int.from_bytes(payload[9:11], "big")
+        plan = {v: k for k, v in _PLANS.items()}.get(payload[11], "standard")
+    except Exception:
+        return None
+    if machine and machine_hex != machine.replace("-", "").upper():
+        return None
     expiry = None
-    if days:
-        expiry = (date.today() + timedelta(days=days)).isoformat()
-    payload = {"m": machine.replace("-", "").upper(), "c": customer,
-               "p": plan, "e": expiry}
-    payload_b64 = base64.b32encode(
-        json.dumps(payload, separators=(",", ":")).encode()
-    ).decode().rstrip("=")
-    key = f"{payload_b64}.{_sign(payload_b64)}"
-    return "-".join(key[i:i + 4] for i in range(0, len(key), 4))
+    if expiry_days != 0xFFFF:
+        expiry = (_EPOCH + timedelta(days=expiry_days)).isoformat()
+        if date.today().isoformat() > expiry:
+            return None
+    return {"m": machine_hex, "c": "", "p": plan, "e": expiry}
 
 
 def verify_key(key: str, machine: str | None = None) -> dict | None:
-    """Return the decoded license payload if valid for this machine."""
+    """Return the decoded license payload if valid for this machine.
+    Accepts the short v2 format and legacy v1 keys."""
+    compact = key.replace("-", "").replace(" ", "").strip().upper()
+    if compact.startswith("OA2"):
+        return _verify_v2(compact[3:], machine)
     try:
         compact = key.replace("-", "").replace(" ", "").strip().upper()
         payload_b64, sig = compact.split(".")
