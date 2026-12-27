@@ -42,10 +42,22 @@ powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 `npm install` می‌گیرد و با electron-builder نصب‌کننده NSIS را در `release\OfficeAssistant Setup x.y.z.exe` تولید می‌کند.
 نصب‌کننده Per-User است (بدون نیاز به دسترسی مدیر).
 
+## فعال‌سازی مدل هوش مصنوعی (یک‌بار، روی رایانه مشتری)
+
+سریع‌ترین راه — اسکریپت آماده (نصب Ollama با winget، دانلود مدل پین‌شده، و تست نهایی):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-model.ps1
+```
+
+یا دستی: نصب [Ollama](https://ollama.com)، سپس `ollama pull qwen3:4b-instruct-2507-q4_K_M`.
+به محض آماده‌شدن مدل، برنامه **خودکار** آن را تشخیص می‌دهد و کارت «وضعیت مدل» در ستون کناری
+«مدل محلی فعال است» می‌شود؛ هیچ تنظیمی داخل برنامه لازم نیست. (تنها مرحله نیازمند اینترنت همین دانلود یک‌باره مدل است.)
+
 ## راه‌اندازی روی رایانه مشتری (Onboarding)
 
-1. نصب [Ollama](https://ollama.com) روی ویندوز (تنها مرحله نیازمند اینترنت، به‌همراه گام ۲).
-2. دانلود مدل: `ollama pull qwen3:4b-instruct-2507-q4_K_M`
+1. فعال‌سازی مدل با اسکریپت بالا.
+2. اجرای نصب‌کننده برنامه (گام بعد).
 3. اجرای `OfficeAssistant Setup …exe` و نصب برنامه.
 4. اجرا: اولین اجرا نسخه ویندوز و فضای خالی RAM/دیسک را بررسی می‌کند (`/api/system/check`).
 
