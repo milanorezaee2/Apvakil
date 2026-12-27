@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import license as license_mod
 import prevention
 
 APP_VERSION = "1.0.0"
@@ -351,13 +352,47 @@ def seed_sample(c: sqlite3.Connection) -> dict:
 app = FastAPI(title="Office AI Assistant", version=APP_VERSION)
 
 
+LICENSE_OPEN_PATHS = {"/api/health", "/api/license/status",
+                      "/api/license/activate"}
+
+
 @app.middleware("http")
 async def session_guard(request: Request, call_next):
-    if SESSION_TOKEN and request.url.path.startswith("/api/") \
-            and request.url.path != "/api/health":
+    path = request.url.path
+    if SESSION_TOKEN and path.startswith("/api/") \
+            and path != "/api/health":
         if request.headers.get("x-session-token") != SESSION_TOKEN:
             return JSONResponse({"detail": "نشست نامعتبر است"}, status_code=401)
+    if path.startswith("/api/") and path not in LICENSE_OPEN_PATHS:
+        try:
+            with conn() as c:
+                active = license_mod.status(c)["active"]
+        except Exception:
+            active = False
+        if not active:
+            return JSONResponse(
+                {"detail": "برای استفاده از برنامه، کد فعال‌سازی لازم است.",
+                 "code": "LICENSE_REQUIRED"}, status_code=403)
     return await call_next(request)
+
+
+@app.get("/api/license/status")
+def license_status():
+    with conn() as c:
+        return license_mod.status(c)
+
+
+class ActivateIn(BaseModel):
+    key: str
+
+
+@app.post("/api/license/activate")
+def license_activate(body: ActivateIn):
+    with conn() as c:
+        result = license_mod.activate(c, body.key)
+    if not result["ok"]:
+        raise HTTPException(400, result["error"])
+    return result["status"]
 
 
 class CaseIn(BaseModel):

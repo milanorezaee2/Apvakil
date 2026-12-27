@@ -97,6 +97,23 @@
     <span>داده‌ها: %LOCALAPPDATA%\OfficeAssistant\data</span>
   </footer>
 
+  <!-- Activation overlay: shown until a license key or trial covers today -->
+  <div id="license-overlay" class="hidden">
+    <div class="license-box">
+      <h2>فعال‌سازی برنامه</h2>
+      <p id="license-message"></p>
+      <label>کد این رایانه (این کد را برای فروشنده بفرستید):</label>
+      <div class="machine-row">
+        <code id="machine-code">…</code>
+        <button id="btn-copy-machine">کپی</button>
+      </div>
+      <label for="license-key">کد فعال‌سازی دریافتی:</label>
+      <input id="license-key" dir="ltr" placeholder="XXXX-XXXX-...">
+      <button id="btn-activate" class="primary block">فعال‌سازی</button>
+      <p class="muted">بدون کد، برنامه ۷ روز به‌صورت آزمایشی کار می‌کند.</p>
+    </div>
+  </div>
+
   <div id="toast" class="hidden"></div>
   <script src="/static/prevention.js"></script>
   <script src="/static/renderer.js"></script>

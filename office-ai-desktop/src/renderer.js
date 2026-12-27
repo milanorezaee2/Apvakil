@@ -282,8 +282,49 @@
     if (view === 'prevention') showPrevention();
   }
 
+  // --------------------------------------------------------------- license
+  async function checkLicense() {
+    try {
+      const s = await api('/api/license/status');
+      window._licenseState = s;
+      $('machine-code').textContent = s.machine_code;
+      const badge = $('license-trial-note');
+      if (badge) badge.remove();
+      if (s.state === 'trial') {
+        const el = document.createElement('span');
+        el.id = 'license-trial-note';
+        el.textContent = `دوره آزمایشی: ${fa(s.trial_days_left)} روز مانده`;
+        $('statusbar').appendChild(el);
+      }
+      if (!s.active) {
+        $('license-message').textContent =
+          'دوره آزمایشی ۷ روزه تمام شده است. برای ادامه استفاده، کد فعال‌سازی را وارد کنید — کد این رایانه را برای فروشنده بفرستید تا کد مخصوص همین رایانه را دریافت کنید.';
+        $('license-overlay').classList.remove('hidden');
+        return false;
+      }
+      $('license-overlay').classList.add('hidden');
+      return true;
+    } catch (e) { return true; } // never brick the app on a status hiccup
+  }
+
+  async function activateLicense() {
+    const key = $('license-key').value.trim();
+    if (!key) return toast('کد فعال‌سازی را وارد کنید.');
+    try {
+      const s = await api('/api/license/activate', {
+        method: 'POST', body: JSON.stringify({ key }) });
+      window._licenseState = s;
+      $('license-overlay').classList.add('hidden');
+      toast('برنامه فعال شد. ممنون از خرید شما!');
+    } catch (e) { toast(e.message); }
+  }
+
   // -------------------------------------------------------------------- boot
   document.addEventListener('DOMContentLoaded', async () => {
+    $('btn-activate').onclick = activateLicense;
+    $('btn-copy-machine').onclick = async () => {
+      try { await navigator.clipboard.writeText($('machine-code').textContent); toast('کد رایانه کپی شد.'); } catch (e) {}
+    };
     bindWindowControls();
     bindUpload();
     $('btn-new-case').onclick = createCase;

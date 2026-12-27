@@ -122,6 +122,17 @@ table.pv th, table.pv td { border-bottom: 1px solid #e2e8f0; padding: 7px 8px;
 .statusbar-spacer { flex: 1; }
 #status-service.ok { color: #4ade80; } #status-service.bad { color: #f87171; }
 
+#license-overlay { position: fixed; inset: 0; background: rgba(11, 18, 32, .92);
+  display: flex; align-items: center; justify-content: center; z-index: 100; }
+.license-box { background: #fff; border-radius: 16px; padding: 28px; width: 440px;
+  max-width: 92vw; }
+.license-box h2 { margin-top: 0; }
+.machine-row { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; }
+.machine-row code { flex: 1; background: #f1f5f9; border: 1px solid #cbd5e1;
+  border-radius: 8px; padding: 9px; text-align: center; direction: ltr;
+  font-size: 15px; letter-spacing: 1px; }
+.license-box label { display: block; margin: 10px 0 5px; font-size: 13px; }
+
 #toast { position: fixed; bottom: 48px; inset-inline-start: 50%;
   transform: translateX(50%); background: #1e293b; color: #fff; padding: 10px 20px;
   border-radius: 10px; z-index: 50; }
