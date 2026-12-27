@@ -280,7 +280,7 @@ def llm_answer(query: str, sources: list[dict]) -> str | None:
     ]
     payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
                           "stream": False,
-                          "options": {"num_ctx": 8192, "temperature": 0.7}}
+                          "options": {"num_ctx": NUM_CTX, "temperature": 0.7}}
                          ).encode("utf-8")
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
                                  headers={"Content-Type": "application/json"})
