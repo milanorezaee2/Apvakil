@@ -1,7 +1,7 @@
 {
   "name": "office-ai-desktop",
   "version": "1.0.0",
-  "description": "دستیار هوشمند اسناد — آفلاین، برای دفاتر حقوقی، مطب‌ها و شرکت‌های حسابداری",
+  "description": "سندیار — دستیار هوشمند اسناد؛ آفلاین، برای دفاتر حقوقی، مطب‌ها و حسابداری",
   "main": "electron/main.js",
   "private": true,
   "scripts": {
@@ -18,7 +18,7 @@
   },
   "build": {
     "appId": "ir.officeassistant.desktop",
-    "productName": "OfficeAssistant",
+    "productName": "SanadYar",
     "directories": { "output": "release" },
     "files": ["electron/**", "package.json"],
     "extraResources": [
@@ -28,7 +28,7 @@
     "win": {
       "target": "nsis",
       "icon": "src/assets/icon.ico",
-      "artifactName": "OfficeAssistant Setup ${version}.${ext}"
+      "artifactName": "SanadYar Setup ${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -36,7 +36,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "دستیار هوشمند اسناد"
+      "shortcutName": "سندیار"
     }
   }
 }

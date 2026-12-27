@@ -3,15 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
-<title>دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css?v=4">
+<title>سندیار — دستیار هوشمند اسناد</title>
+<link rel="stylesheet" href="/static/styles.css?v=5">
 </head>
 <body data-view="home">
   <!-- Frameless title bar -->
   <header id="titlebar">
     <div class="titlebar-brand">
-      <img src="/static/assets/icon.svg" alt="" class="app-icon">
-      <span class="brand-name">دستیار هوشمند اسناد</span>
+      <img src="/static/assets/logo.png" alt="" class="app-icon">
+      <span class="brand-name">سندیار</span>
       <span class="titlebar-badge">کاملاً آفلاین</span>
     </div>
     <div class="window-controls">
@@ -24,6 +24,10 @@
   <div id="app">
     <!-- Side navigation -->
     <aside id="sidenav">
+      <div class="side-brand">
+        <img src="/static/assets/logo.png" alt="سندیار" class="side-logo">
+        <div class="side-brand-text"><b>سندیار</b><span>دستیار هوشمند اسناد</span></div>
+      </div>
       <button id="nav-home" class="nav-btn active">🏠 خانه</button>
       <button id="nav-chat" class="nav-btn">💬 گفت‌وگو با اسناد</button>
       <button id="nav-prevention" class="nav-btn">🛡️ مهلت‌ها و هشدارها <span id="alert-badge" class="badge hidden">۰</span></button>
@@ -254,8 +258,8 @@
   </div>
 
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js?v=4"></script>
-  <script src="/static/renderer.js?v=4"></script>
-  <script src="/static/tools.js?v=4"></script>
+  <script src="/static/prevention.js?v=5"></script>
+  <script src="/static/renderer.js?v=5"></script>
+  <script src="/static/tools.js?v=5"></script>
 </body>
 </html>
