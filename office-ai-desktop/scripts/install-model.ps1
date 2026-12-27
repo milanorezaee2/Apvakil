@@ -66,7 +66,7 @@ $body = @{
   messages = @(@{ role = "user"; content = "به فارسی بگو: آماده‌ام" })
   options = @{ num_ctx = 8192; temperature = 0.7 }
 } | ConvertTo-Json -Depth 5
-$reply = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/chat" -Method Post -Body $body -ContentType "application/json"
+$reply = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/chat" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -ContentType "application/json; charset=utf-8"
 Write-Host "Model replied: $($reply.message.content)" -ForegroundColor Green
 Write-Host ""
 Write-Host "DONE. Launch OfficeAssistant - the model status card will show the local model as active." -ForegroundColor Green
