@@ -36,6 +36,26 @@ Write-Host "Ollama is running." -ForegroundColor Green
 Write-Host "==> Downloading pinned model $Model (~2.5 GB, one-time)" -ForegroundColor Cyan
 ollama pull $Model
 
+Write-Host "==> Installing OCR engine (Tesseract + Persian)" -ForegroundColor Cyan
+$tesseract = Get-Command tesseract -ErrorAction SilentlyContinue
+if (-not $tesseract) {
+  winget install --id UB-Mannheim.TesseractOCR -e --accept-source-agreements --accept-package-agreements
+  $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+              [System.Environment]::GetEnvironmentVariable("Path", "User")
+  $tesseract = Get-Command tesseract -ErrorAction SilentlyContinue
+}
+if ($tesseract) {
+  $tessDir = Join-Path (Split-Path $tesseract.Source) "tessdata"
+  $fasFile = Join-Path $tessDir "fas.traineddata"
+  if (-not (Test-Path $fasFile)) {
+    Write-Host "Downloading Persian OCR data..." -ForegroundColor Yellow
+    Invoke-WebRequest -Uri "https://github.com/tesseract-ocr/tessdata_fast/raw/main/fas.traineddata" -OutFile $fasFile
+  }
+  Write-Host "OCR ready (Persian + English)." -ForegroundColor Green
+} else {
+  Write-Host "Tesseract install skipped/failed - scanned PDFs will stay flagged as 'needs OCR' (app still works)." -ForegroundColor Yellow
+}
+
 Write-Host "==> Verifying model" -ForegroundColor Cyan
 $tags = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags"
 $names = $tags.models | ForEach-Object { $_.name }
