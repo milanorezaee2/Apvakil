@@ -14,7 +14,7 @@ Write-Host "==> Installing Python dependencies + PyInstaller" -ForegroundColor C
 python -m pip install -r backend\requirements.txt pyinstaller
 
 Write-Host "==> Building backend (PyInstaller --onefile)" -ForegroundColor Cyan
-pyinstaller --noconfirm --onefile --name office-backend `
+python -m PyInstaller --noconfirm --onefile --name office-backend `
   --collect-all uvicorn `
   --hidden-import pypdf --hidden-import docx --hidden-import openpyxl `
   --hidden-import jdatetime `
