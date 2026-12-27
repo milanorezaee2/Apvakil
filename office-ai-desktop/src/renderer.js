@@ -25,6 +25,11 @@
     return data;
   }
 
+  // hooks for tools.js (calendar/tools/auth live there)
+  window._api = (...args) => api(...args);
+  window._toast = (...args) => toast(...args);
+  window._currentCaseId = () => currentCaseId;
+
   function toast(text) {
     const el = $('toast');
     el.textContent = text;
@@ -96,6 +101,7 @@
       : 'پرونده انتخاب‌شده: —';
     await loadCases();
     await loadDocuments();
+    await loadChatHistory();
     if (id) await refreshPreventionBadge();
     else $('alert-badge').classList.add('hidden');
     if (currentView === 'prevention') await showPrevention();
@@ -124,14 +130,37 @@
   async function loadDocuments() {
     const list = $('documents-list');
     list.innerHTML = '';
-    if (!currentCaseId) { $('status-docs').textContent = 'تعداد اسناد: ۰'; return; }
+    if (!currentCaseId) {
+      $('status-docs').textContent = 'تعداد اسناد: ۰';
+      const hd0 = $('home-docs-count');
+      if (hd0) hd0.textContent = '۰';
+      return;
+    }
     const docs = await api(`/api/cases/${currentCaseId}/documents`);
     $('status-docs').textContent = `تعداد اسناد: ${fa(docs.length)}`;
+    const hd = $('home-docs-count');
+    if (hd) hd.textContent = fa(docs.length);
     $('chat-context-bar').textContent = `گفت‌وگو محدود به اسناد همین پرونده است (${fa(docs.length)} سند).`;
     for (const d of docs) {
       const li = document.createElement('li');
       li.innerHTML = `<span>${d.filename}<br><span class="doc-meta">${fa(d.chunk_count)} بخش — صفحات: ${fa(d.pages_without_text)} بدون متن</span>
         ${d.pages_without_text > 0 ? '<br><span class="ocr-flag">⚠️ صفحه اسکن‌شده: نیازمند OCR است (متن قابل استخراج نیست)</span>' : ''}</span>`;
+      const view = document.createElement('button');
+      view.textContent = '👁 مشاهده';
+      view.title = 'دیدن فایل اصلی';
+      view.onclick = async (ev) => {
+        ev.stopPropagation();
+        try {
+          const headers = {};
+          if (session.token) headers['X-Session-Token'] = session.token;
+          const res = await fetch(`${session.baseUrl}/api/documents/${d.id}/file`,
+            { headers });
+          if (!res.ok) throw new Error('باز نشد');
+          const url = URL.createObjectURL(await res.blob());
+          window.open(url, '_blank');
+        } catch (e) { toast(e.message); }
+      };
+      li.appendChild(view);
       const del = document.createElement('button');
       del.className = 'del'; del.textContent = '🗑';
       del.onclick = async (ev) => {
@@ -186,7 +215,9 @@
       if (extra.mode) {
         const m = document.createElement('span');
         m.className = 'chip mode';
-        m.textContent = extra.mode === 'llm' ? 'پاسخ مدل محلی' : 'حالت استخراجی (بدون مدل)';
+        m.textContent = extra.mode === 'llm' ? 'پاسخ مدل محلی'
+          : extra.mode === 'online' ? '☁️ پاسخ آنلاین'
+          : 'حالت استخراجی (بدون مدل)';
         wrap.appendChild(m);
       }
       (extra.sources || []).forEach((s) => {
@@ -205,7 +236,8 @@
       div.appendChild(wrap);
     }
     $('chat-messages').appendChild(div);
-    $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+    const sc = $('chat-scroll') || $('chat-messages');
+    sc.scrollTop = sc.scrollHeight;
     return div;
   }
 
@@ -214,19 +246,87 @@
     const q = $('chat-input').value.trim();
     if (!q) return;
     $('chat-input').value = '';
+    const hero = $('chat-hero');
+    if (hero) hero.classList.add('hidden');
     addMessage('user', q);
-    const pending = addMessage('bot', 'در حال جست‌وجو در اسناد…');
+    const bubble = addMessage('bot', 'در حال جست‌وجو در اسناد…');
+    let textNode = bubble.firstChild;
+    let answer = '', meta = null, started = false;
     try {
-      const r = await api('/api/chat', {
-        method: 'POST',
+      const headers = { 'Content-Type': 'application/json' };
+      if (session.token) headers['X-Session-Token'] = session.token;
+      const res = await fetch(`${session.baseUrl}/api/chat/stream`, {
+        method: 'POST', headers,
         body: JSON.stringify({ query: q, case_id: currentCaseId }),
       });
-      pending.remove();
-      addMessage('bot', r.answer, r);
+      if (!res.ok || !res.body) throw new Error('stream unavailable');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop();
+        for (const raw of events) {
+          const line = raw.trim();
+          if (!line.startsWith('data:')) continue;
+          const obj = JSON.parse(line.slice(5));
+          if (obj.type === 'sources') {
+            meta = { sources: obj.sources, needs_ocr: obj.needs_ocr, mode: '' };
+          } else if (obj.type === 'delta') {
+            if (!started) { textNode.textContent = ''; started = true; }
+            answer += obj.text;
+            textNode.textContent = answer;
+            const sc = $('chat-scroll') || $('chat-messages');
+            sc.scrollTop = sc.scrollHeight;
+          } else if (obj.type === 'done' && meta) {
+            meta.mode = obj.mode;
+          }
+        }
+      }
+      if (meta && answer) {
+        // rebuild bubble with citations/mode chips now that we know them
+        const keep = answer;
+        bubble.remove();
+        addMessage('bot', keep, meta);
+        return;
+      }
+      if (!answer) throw new Error('empty stream');
     } catch (e) {
-      pending.remove();
-      addMessage('bot', `خطا: ${e.message}`);
+      // graceful fallback to the non-streaming endpoint
+      try {
+        const r = await api('/api/chat', {
+          method: 'POST',
+          body: JSON.stringify({ query: q, case_id: currentCaseId }),
+        });
+        bubble.remove();
+        addMessage('bot', r.answer, r);
+      } catch (e2) {
+        bubble.remove();
+        addMessage('bot', `خطا: ${e2.message}`);
+      }
     }
+  }
+
+  async function loadChatHistory() {
+    const box = $('chat-messages');
+    box.innerHTML = '';
+    const hero = $('chat-hero');
+    if (hero) hero.classList.toggle('hidden', !!currentCaseId);
+    if (!currentCaseId) return;
+    try {
+      const items = await api(`/api/cases/${currentCaseId}/chat`);
+      for (const m of items) {
+        if (m.role === 'user') addMessage('user', m.text);
+        else addMessage('bot', m.text, m.sources && m.sources.length
+          ? { sources: m.sources, mode: m.mode } : null);
+      }
+      if (!items.length) {
+        addMessage('bot', 'گفت‌وگوی این پرونده خالی است؛ پرسش خود را بپرسید.');
+      }
+    } catch (e) { /* history is best-effort */ }
   }
 
   // ------------------------------------------------------------- prevention
@@ -252,9 +352,65 @@
     const dash = await api(`/api/cases/${currentCaseId}/prevention`);
     window.PreventionView.render(root, dash, { onAction });
     refreshPreventionBadge();
+    loadAudit();
+  }
+
+  const AUDIT_FA = {
+    document_added: 'بارگذاری سند', deadline_confirmed: 'تأیید مهلت',
+    deadline_added: 'ساخت مهلت دستی', deadline_edited: 'ویرایش مهلت',
+    deadline_deleted: 'حذف مهلت', task_done: 'انجام وظیفه',
+    receivable_paid: 'ثبت پرداخت', license_activated: 'فعال‌سازی برنامه',
+  };
+
+  async function loadAudit() {
+    const el = $('audit-list');
+    if (!el || !currentCaseId) return;
+    try {
+      const items = await api(`/api/cases/${currentCaseId}/audit`);
+      el.innerHTML = items.length ? items.map((i) =>
+        `<div>• ${AUDIT_FA[i.event] || i.event} — ${i.detail || ''} <span class="muted">(${i.created_at.replace('T', ' ')})</span></div>`).join('')
+        : '<span class="muted">هنوز رویدادی ثبت نشده است.</span>';
+    } catch (e) { /* audit is best-effort */ }
   }
 
   async function onAction(act, id, assignee) {
+    if (act === 'task-create') {
+      const title = $('tk-title').value.trim();
+      if (!title) return toast('عنوان وظیفه را بنویسید.');
+      const r = await api(`/api/cases/${currentCaseId}/tasks`, {
+        method: 'POST',
+        body: JSON.stringify({ title, assignee: $('tk-asg').value.trim(),
+                               due_date: $('tk-date').value || null }) });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
+    if (act === 'deadline-add') {
+      const title = $('dl-title').value.trim();
+      const due = $('dl-date').value;
+      if (!title || !due) return toast('عنوان و تاریخ مهلت لازم است.');
+      const r = await api(`/api/cases/${currentCaseId}/deadlines`, {
+        method: 'POST',
+        body: JSON.stringify({ title, due_date: due,
+                               assignee: $('dl-asg').value.trim() || null }) });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
+    if (act === 'deadline-edit') {
+      const title = prompt('عنوان جدید مهلت:');
+      if (title === null) return;
+      const due = prompt('تاریخ جدید (میلادی، مثل 2027-03-06) — خالی یعنی بدون تغییر:');
+      const r = await api(`/api/deadlines/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ title: title || null, due_date: due || null }) });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
+    if (act === 'deadline-delete') {
+      if (!confirm('این مهلت حذف شود؟')) return;
+      const r = await api(`/api/deadlines/${id}`, { method: 'DELETE' });
+      window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+      return loadAudit();
+    }
     const paths = {
       confirm: () => api(`/api/deadlines/${id}/confirm`, {
         method: 'POST', body: JSON.stringify({ assignee: assignee || null }) }),
@@ -282,8 +438,49 @@
     if (view === 'prevention') showPrevention();
   }
 
+  // --------------------------------------------------------------- license
+  async function checkLicense() {
+    try {
+      const s = await api('/api/license/status');
+      window._licenseState = s;
+      $('machine-code').textContent = s.machine_code;
+      const badge = $('license-trial-note');
+      if (badge) badge.remove();
+      if (s.state === 'trial') {
+        const el = document.createElement('span');
+        el.id = 'license-trial-note';
+        el.textContent = `دوره آزمایشی: ${fa(s.trial_days_left)} روز مانده`;
+        $('statusbar').appendChild(el);
+      }
+      if (!s.active) {
+        $('license-message').textContent =
+          'دوره آزمایشی ۷ روزه تمام شده است. برای ادامه استفاده، کد فعال‌سازی را وارد کنید — کد این رایانه را برای فروشنده بفرستید تا کد مخصوص همین رایانه را دریافت کنید.';
+        $('license-overlay').classList.remove('hidden');
+        return false;
+      }
+      $('license-overlay').classList.add('hidden');
+      return true;
+    } catch (e) { return true; } // never brick the app on a status hiccup
+  }
+
+  async function activateLicense() {
+    const key = $('license-key').value.trim();
+    if (!key) return toast('کد فعال‌سازی را وارد کنید.');
+    try {
+      const s = await api('/api/license/activate', {
+        method: 'POST', body: JSON.stringify({ key }) });
+      window._licenseState = s;
+      $('license-overlay').classList.add('hidden');
+      toast('برنامه فعال شد. ممنون از خرید شما!');
+    } catch (e) { toast(e.message); }
+  }
+
   // -------------------------------------------------------------------- boot
   document.addEventListener('DOMContentLoaded', async () => {
+    $('btn-activate').onclick = activateLicense;
+    $('btn-copy-machine').onclick = async () => {
+      try { await navigator.clipboard.writeText($('machine-code').textContent); toast('کد رایانه کپی شد.'); } catch (e) {}
+    };
     bindWindowControls();
     bindUpload();
     $('btn-new-case').onclick = createCase;
@@ -297,6 +494,14 @@
       });
     };
     $('chat-form').addEventListener('submit', sendChat);
+    document.querySelectorAll('.chip-q[data-q]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        $('chat-input').value = chip.dataset.q;
+        $('chat-form').requestSubmit();
+      });
+    });
+    const heroSample = $('hero-sample');
+    if (heroSample) heroSample.addEventListener('click', createSample);
     $('nav-chat').onclick = () => switchView('chat');
     $('nav-prevention').onclick = () => switchView('prevention');
     if (window.assistantAPI && window.assistantAPI.onBackendStatus) {

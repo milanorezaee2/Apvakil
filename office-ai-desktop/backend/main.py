@@ -9,6 +9,7 @@ Env: HOST, PORT, STATIC_DIR, ASSISTANT_DATA_DIR, ASSISTANT_SESSION_TOKEN,
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import json
 import math
@@ -28,6 +29,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import ai_tools
+import crypto_vault
+import license as license_mod
 import prevention
 
 APP_VERSION = "1.0.0"
@@ -74,6 +78,11 @@ CREATE TABLE IF NOT EXISTS receivables(id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER, amount INTEGER, amount_text TEXT, currency TEXT,
   due_date TEXT, status TEXT DEFAULT 'unpaid', source_document_id INTEGER);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS audit_events(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER, event TEXT, detail TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS chat_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER, role TEXT, text TEXT, mode TEXT, sources TEXT,
+  created_at TEXT);
 """
 
 
@@ -88,6 +97,10 @@ def init_storage() -> None:
     VAULT_DIR.mkdir(parents=True, exist_ok=True)
     with conn() as c:
         c.executescript(SCHEMA)
+        cols = [r[1] for r in c.execute("PRAGMA table_info(cases)")]
+        if "online_allowed" not in cols:
+            c.execute("ALTER TABLE cases ADD COLUMN online_allowed "
+                      "INTEGER DEFAULT 0")
 
 
 def touch_case(c: sqlite3.Connection, case_id: int) -> None:
@@ -178,7 +191,7 @@ def ingest_document(c: sqlite3.Connection, case_id: int, filename: str,
         raise HTTPException(409, "این فایل قبلاً بارگذاری شده است (تکراری)")
     sections, no_text = extract_sections(filename, data)
     target = VAULT_DIR / f"{sha}{Path(filename).suffix.lower()}"
-    target.write_bytes(data)
+    target.write_bytes(crypto_vault.encrypt_bytes(DATA_DIR, data))
     cur = c.execute(
         "INSERT INTO documents(case_id,filename,sha256,chunk_count,"
         "pages_without_text,created_at) VALUES(?,?,?,?,?,?)",
@@ -190,7 +203,9 @@ def ingest_document(c: sqlite3.Connection, case_id: int, filename: str,
             order += 1
             total += 1
             c.execute("INSERT INTO chunks(document_id,page,ord,text) "
-                      "VALUES(?,?,?,?)", (doc_id, page, order, piece))
+                      "VALUES(?,?,?,?)",
+                      (doc_id, page, order,
+                       crypto_vault.encrypt_text(DATA_DIR, piece)))
     c.execute("UPDATE documents SET chunk_count=? WHERE id=?", (total, doc_id))
     touch_case(c, case_id)
     return {"id": doc_id, "filename": filename, "chunk_count": total,
@@ -212,6 +227,8 @@ class Retriever:
             sql += " WHERE d.case_id = ?"
             params = (case_id,)
         rows = [dict(r) for r in c.execute(sql, params)]
+        for r in rows:  # chunks are encrypted at rest
+            r["text"] = crypto_vault.decrypt_text(DATA_DIR, r["text"])
         if not rows:
             return []
         docs_tokens = [tokenize(r["text"]) for r in rows]
@@ -252,6 +269,71 @@ class Retriever:
 
 
 retriever = Retriever()
+
+# ------------------------------------------------------- online (opt-in)
+def _setting(c: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def online_config(c: sqlite3.Connection) -> dict:
+    return {
+        "enabled": _setting(c, "online_enabled", "0") == "1",
+        "base_url": _setting(c, "online_base_url", "https://api.openai.com/v1"),
+        "model": _setting(c, "online_model", "gpt-4o-mini"),
+        "has_key": bool(_setting(c, "online_api_key")),
+        "_key": _setting(c, "online_api_key"),
+    }
+
+
+def case_online_allowed(c: sqlite3.Connection, case_id: int | None) -> bool:
+    if not case_id:
+        return False
+    row = c.execute("SELECT online_allowed FROM cases WHERE id=?",
+                    (case_id,)).fetchone()
+    return bool(row and row[0])
+
+
+def engine_for(case_id: int | None) -> str:
+    """Pick the answering engine: 'online' only when the user enabled it
+    AND allowed this case; otherwise local Ollama, otherwise extractive."""
+    with conn() as c:
+        cfg = online_config(c)
+        allowed = case_online_allowed(c, case_id)
+    if cfg["enabled"] and cfg["has_key"] and allowed:
+        return "online"
+    status = ollama_status()
+    if status["available"] and status["model_present"]:
+        return "llm"
+    return "extractive"
+
+
+def cloud_answer(query: str, sources: list[dict],
+                 cfg: dict) -> str | None:
+    """OpenAI-compatible chat completion. Only called in online mode."""
+    context = "\n\n".join(
+        f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
+        for s in sources)
+    messages = [
+        {"role": "system", "content":
+         "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر پاسخ بده. "
+         "اگر پاسخ در منابع نیست، صریحاً بگو «در اسناد یافت نشد». نام فایل و "
+         "شماره صفحه را ذکر کن. به فارسی پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
+        {"role": "user", "content": f"منابع:\n{context}\n\nپرسش: {query}"},
+    ]
+    payload = json.dumps({"model": cfg["model"], "messages": messages,
+                          "temperature": 0.7}).encode("utf-8")
+    req = urllib.request.Request(
+        cfg["base_url"].rstrip("/") + "/chat/completions", data=payload,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg['_key']}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+
 
 # ------------------------------------------------------------------ LLM
 def ollama_status() -> dict:
@@ -344,6 +426,7 @@ def seed_sample(c: sqlite3.Connection) -> dict:
         except HTTPException:
             pass  # already seeded
     prevention.extract_candidates(c, case_id)
+    _audit(case_id, "document_added", "پرونده نمونه ساخته شد", db=c)
     return {"case_id": case_id, "documents": docs}
 
 
@@ -351,13 +434,112 @@ def seed_sample(c: sqlite3.Connection) -> dict:
 app = FastAPI(title="Office AI Assistant", version=APP_VERSION)
 
 
+LICENSE_OPEN_PATHS = {"/api/health", "/api/license/status",
+                      "/api/license/activate"}
+
+
 @app.middleware("http")
 async def session_guard(request: Request, call_next):
-    if SESSION_TOKEN and request.url.path.startswith("/api/") \
-            and request.url.path != "/api/health":
+    path = request.url.path
+    if SESSION_TOKEN and path.startswith("/api/") \
+            and path != "/api/health":
         if request.headers.get("x-session-token") != SESSION_TOKEN:
             return JSONResponse({"detail": "نشست نامعتبر است"}, status_code=401)
+    if path.startswith("/api/") and path not in LICENSE_OPEN_PATHS \
+            and path not in AUTH_OPEN_PATHS:
+        try:
+            with conn() as c:
+                has_pw = c.execute(
+                    "SELECT 1 FROM settings WHERE key='password_hash'"
+                ).fetchone()
+            if has_pw and not _unlocked:
+                return JSONResponse(
+                    {"detail": "برنامه قفل است؛ ابتدا رمز را وارد کنید.",
+                     "code": "AUTH_REQUIRED"}, status_code=403)
+        except Exception:
+            pass
+    if path.startswith("/api/") and path not in LICENSE_OPEN_PATHS:
+        try:
+            with conn() as c:
+                active = license_mod.status(c)["active"]
+        except Exception:
+            active = False
+        if not active:
+            return JSONResponse(
+                {"detail": "برای استفاده از برنامه، کد فعال‌سازی لازم است.",
+                 "code": "LICENSE_REQUIRED"}, status_code=403)
     return await call_next(request)
+
+
+@app.get("/api/settings/online")
+def online_settings_get():
+    with conn() as c:
+        cfg = online_config(c)
+    return {"enabled": cfg["enabled"], "base_url": cfg["base_url"],
+            "model": cfg["model"], "has_key": cfg["has_key"]}
+
+
+class OnlineIn(BaseModel):
+    enabled: bool = False
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "gpt-4o-mini"
+    api_key: str = ""  # empty keeps the stored key
+
+
+@app.post("/api/settings/online")
+def online_settings_set(body: OnlineIn):
+    with conn() as c:
+        values = {"online_enabled": "1" if body.enabled else "0",
+                  "online_base_url": body.base_url,
+                  "online_model": body.model}
+        if body.api_key:
+            values["online_api_key"] = body.api_key
+        for k, v in values.items():
+            c.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (k, v))
+    _audit(None, "online_settings",
+           "حالت آنلاین " + ("فعال" if body.enabled else "غیرفعال") + " شد")
+    return online_settings_get()
+
+
+class CaseOnlineIn(BaseModel):
+    allowed: bool
+
+
+@app.post("/api/cases/{case_id}/online")
+def case_online_set(case_id: int, body: CaseOnlineIn):
+    with conn() as c:
+        c.execute("UPDATE cases SET online_allowed=? WHERE id=?",
+                  (1 if body.allowed else 0, case_id))
+    _audit(case_id, "case_online",
+           "اجازه حالت آنلاین برای پرونده " +
+           ("داده" if body.allowed else "برداشته") + " شد")
+    return {"case_id": case_id, "online_allowed": body.allowed}
+
+
+@app.get("/api/license/status")
+def license_status():
+    with conn() as c:
+        st = license_mod.status(c)
+    if license_mod.SECRET_IS_DEFAULT:
+        st["secret_warning"] = ("رمز محرمانه صدور کد هنوز مقدار پیش‌فرض است؛ "
+                                "پیش از فروش حتماً آن را تغییر دهید.")
+    return st
+
+
+class ActivateIn(BaseModel):
+    key: str
+
+
+@app.post("/api/license/activate")
+def license_activate(body: ActivateIn):
+    with conn() as c:
+        result = license_mod.activate(c, body.key)
+    if not result["ok"]:
+        raise HTTPException(400, result["error"])
+    _audit(None, "license_activated", "برنامه با کد فعال‌سازی باز شد")
+    return result["status"]
 
 
 class CaseIn(BaseModel):
@@ -462,7 +644,99 @@ async def upload_document(case_id: int, file: UploadFile = File(...)):
             raise HTTPException(
                 415, "فرمت پشتیبانی نمی‌شود (PDF, DOCX, XLSX, TXT)")
         extraction = prevention.extract_candidates(c, case_id)
+    _audit(case_id, "document_added", f"سند «{file.filename}» بارگذاری شد", db=c)
     return {**doc, "extraction": extraction}
+
+
+@app.get("/api/documents/{doc_id}/file")
+def document_file(doc_id: int):
+    """View/download the original uploaded file (decrypted on the fly)."""
+    from fastapi.responses import Response
+    with conn() as c:
+        row = c.execute("SELECT * FROM documents WHERE id=?",
+                        (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "سند یافت نشد")
+    vault_file = next(VAULT_DIR.glob(f"{row['sha256']}.*"), None)
+    if not vault_file:
+        raise HTTPException(404, "فایل اصلی یافت نشد")
+    media = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
+             ".docx": "application/vnd.openxmlformats-officedocument."
+                      "wordprocessingml.document",
+             ".xlsx": "application/vnd.openxmlformats-officedocument."
+                      "spreadsheetml.sheet"}.get(vault_file.suffix.lower(),
+                                                 "application/octet-stream")
+    data = crypto_vault.decrypt_bytes(DATA_DIR, vault_file.read_bytes())
+    from urllib.parse import quote
+    return Response(content=data, media_type=media, headers={
+        "Content-Disposition":
+            f"inline; filename*=UTF-8''{quote(row['filename'])}"})
+
+
+class DeadlineIn(BaseModel):
+    title: str
+    due_date: str  # Gregorian ISO, e.g. 2027-03-06
+    assignee: str | None = None
+
+
+@app.post("/api/cases/{case_id}/deadlines")
+def create_deadline(case_id: int, body: DeadlineIn):
+    with conn() as c:
+        jalali = prevention.gregorian_to_jalali(
+            datetime.fromisoformat(body.due_date).date())
+        cur = c.execute(
+            "INSERT INTO deadlines(case_id,title,due_date,due_jalali,status,"
+            "assignee,source_document_id,created_at) VALUES(?,?,?,?,'confirmed',"
+            "?,NULL,?)",
+            (case_id, body.title, body.due_date, jalali, body.assignee,
+             datetime.now().isoformat(timespec="seconds")))
+        touch_case(c, case_id)
+        _audit(case_id, "deadline_added", f"مهلت دستی «{body.title}» ساخته شد", db=c)
+        return {"id": cur.lastrowid,
+                "dashboard": prevention.build_dashboard(c, case_id)}
+
+
+class DeadlineEdit(BaseModel):
+    title: str | None = None
+    due_date: str | None = None
+    assignee: str | None = None
+
+
+@app.put("/api/deadlines/{deadline_id}")
+def edit_deadline(deadline_id: int, body: DeadlineEdit):
+    with conn() as c:
+        row = c.execute("SELECT * FROM deadlines WHERE id=?",
+                        (deadline_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "مهلت یافت نشد")
+        jalali = row["due_jalali"]
+        if body.due_date:
+            jalali = prevention.gregorian_to_jalali(
+                datetime.fromisoformat(body.due_date).date())
+        c.execute(
+            "UPDATE deadlines SET title=?, due_date=?, due_jalali=?, "
+            "assignee=? WHERE id=?",
+            (body.title or row["title"], body.due_date or row["due_date"],
+             jalali, body.assignee if body.assignee is not None
+             else row["assignee"], deadline_id))
+        touch_case(c, row["case_id"])
+        _audit(row["case_id"], "deadline_edited",
+               f"مهلت «{body.title or row['title']}» ویرایش شد", db=c)
+        return {"updated": True,
+                "dashboard": prevention.build_dashboard(c, row["case_id"])}
+
+
+@app.delete("/api/deadlines/{deadline_id}")
+def remove_deadline(deadline_id: int):
+    with conn() as c:
+        row = c.execute("SELECT case_id, title FROM deadlines WHERE id=?",
+                        (deadline_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "مهلت یافت نشد")
+        c.execute("DELETE FROM deadlines WHERE id=?", (deadline_id,))
+        _audit(row[0], "deadline_deleted", f"مهلت «{row[1]}» حذف شد", db=c)
+        return {"deleted": True,
+                "dashboard": prevention.build_dashboard(c, row[0])}
 
 
 @app.delete("/api/documents/{doc_id}")
@@ -479,6 +753,190 @@ def create_sample(case_id: int | None = None):
         return seed_sample(c)
 
 
+def _audit(case_id: int | None, event: str, detail: str = "",
+           db: sqlite3.Connection | None = None) -> None:
+    """Activity log WITHOUT document text (privacy rule)."""
+    sql = ("INSERT INTO audit_events(case_id,event,detail,created_at) "
+           "VALUES(?,?,?,?)")
+    params = (case_id, event, detail,
+              datetime.now().isoformat(timespec="seconds"))
+    try:
+        if db is not None:
+            db.execute(sql, params)
+        else:
+            with conn() as c:
+                c.execute(sql, params)
+    except Exception:
+        pass
+
+
+@app.get("/api/cases/{case_id}/audit")
+def audit_list(case_id: int):
+    with conn() as c:
+        rows = c.execute(
+            "SELECT event,detail,created_at FROM audit_events "
+            "WHERE case_id=? OR case_id IS NULL ORDER BY id DESC LIMIT 100",
+            (case_id,)).fetchall()
+    return [{"event": r[0], "detail": r[1], "created_at": r[2]} for r in rows]
+
+
+def _save_chat(case_id: int | None, role: str, text: str,
+               mode: str = "", sources: list | None = None) -> None:
+    try:
+        with conn() as c:
+            c.execute(
+                "INSERT INTO chat_messages(case_id,role,text,mode,sources,"
+                "created_at) VALUES(?,?,?,?,?,?)",
+                (case_id, role, text, mode,
+                 json.dumps(sources or [], ensure_ascii=False),
+                 datetime.now().isoformat(timespec="seconds")))
+    except Exception:
+        pass  # history must never break answering
+
+
+@app.get("/api/cases/{case_id}/chat")
+def chat_history(case_id: int):
+    with conn() as c:
+        rows = c.execute(
+            "SELECT role,text,mode,sources,created_at FROM chat_messages "
+            "WHERE case_id=? ORDER BY id", (case_id,)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            src = json.loads(r[3] or "[]")
+        except Exception:
+            src = []
+        out.append({"role": r[0], "text": r[1], "mode": r[2],
+                    "sources": src, "created_at": r[4]})
+    return out
+
+
+@app.post("/api/chat/stream")
+def chat_stream(body: ChatIn):
+    """Server-sent events: {type:sources} then {type:delta}... {type:done}.
+    Streams Ollama tokens word-by-word; falls back to extractive text."""
+    from fastapi.responses import StreamingResponse
+
+    with conn() as c:
+        sources = retriever.search(c, body.query, body.case_id)
+        needs_ocr = False
+        if body.case_id:
+            needs_ocr = bool(c.execute(
+                "SELECT 1 FROM documents WHERE case_id=? AND "
+                "pages_without_text>0", (body.case_id,)).fetchone())
+    citations = [{"filename": s["filename"], "page": s["page"],
+                  "document_id": s["doc_id"], "score": s["score"],
+                  "text": s["text"][:300]} for s in sources]
+    _save_chat(body.case_id, "user", body.query)
+
+    def events():
+        yield "data: " + json.dumps(
+            {"type": "sources", "sources": citations,
+             "needs_ocr": needs_ocr}, ensure_ascii=False) + "\n\n"
+        answer_parts: list[str] = []
+        mode = "extractive"
+        streamed = False
+        if sources and engine_for(body.case_id) == "online":
+            with conn() as c:
+                cfg = online_config(c)
+            context = "\n\n".join(
+                f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
+                for s in sources)
+            payload = json.dumps({
+                "model": cfg["model"], "stream": True, "temperature": 0.7,
+                "messages": [
+                    {"role": "system", "content":
+                     "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر "
+                     "پاسخ بده. اگر پاسخ در منابع نیست، صریحاً بگو «در اسناد "
+                     "یافت نشد». نام فایل و شماره صفحه را ذکر کن. به فارسی "
+                     "پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
+                    {"role": "user",
+                     "content": f"منابع:\n{context}\n\nپرسش: {body.query}"}],
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                cfg["base_url"].rstrip("/") + "/chat/completions",
+                data=payload,
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {cfg['_key']}"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    for line in resp:
+                        text_line = line.decode("utf-8").strip()
+                        if not text_line.startswith("data:"):
+                            continue
+                        data_str = text_line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(data_str)
+                            delta = obj["choices"][0].get("delta", {}) \
+                                .get("content", "")
+                        except Exception:
+                            continue
+                        if delta:
+                            streamed = True
+                            mode = "online"
+                            answer_parts.append(delta)
+                            yield "data: " + json.dumps(
+                                {"type": "delta", "text": delta},
+                                ensure_ascii=False) + "\n\n"
+            except Exception:
+                streamed = False  # fall through to local/extractive
+        status = ollama_status()
+        if sources and status["available"] and status["model_present"]:
+            context = "\n\n".join(
+                f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
+                for s in sources)
+            payload = json.dumps({
+                "model": OLLAMA_MODEL, "stream": True,
+                "messages": [
+                    {"role": "system", "content":
+                     "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر "
+                     "پاسخ بده. اگر پاسخ در منابع نیست، صریحاً بگو «در اسناد "
+                     "یافت نشد». نام فایل و شماره صفحه را ذکر کن. به فارسی "
+                     "پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
+                    {"role": "user",
+                     "content": f"منابع:\n{context}\n\nپرسش: {body.query}"}],
+                "options": {"num_ctx": NUM_CTX, "temperature": 0.7},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{OLLAMA_URL}/api/chat", data=payload,
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    for line in resp:
+                        try:
+                            obj = json.loads(line.decode("utf-8"))
+                        except Exception:
+                            continue
+                        delta = (obj.get("message") or {}).get("content", "")
+                        if delta:
+                            streamed = True
+                            mode = "llm"
+                            answer_parts.append(delta)
+                            yield "data: " + json.dumps(
+                                {"type": "delta", "text": delta},
+                                ensure_ascii=False) + "\n\n"
+                        if obj.get("done"):
+                            break
+            except Exception:
+                streamed = False
+        if not streamed:
+            text = extractive_answer(sources) if sources \
+                else "در اسناد یافت نشد."
+            answer_parts = [text]
+            yield "data: " + json.dumps(
+                {"type": "delta", "text": text}, ensure_ascii=False) + "\n\n"
+        full = "".join(answer_parts)
+        _save_chat(body.case_id, "bot", full, mode, citations)
+        yield "data: " + json.dumps(
+            {"type": "done", "mode": mode}, ensure_ascii=False) + "\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
 @app.post("/api/chat")
 def chat(body: ChatIn):
     with conn() as c:
@@ -493,16 +951,27 @@ def chat(body: ChatIn):
                 "SELECT 1 FROM documents WHERE case_id=? AND "
                 "pages_without_text>0", (body.case_id,)).fetchone())
     if not sources:
+        _save_chat(body.case_id, "user", body.query)
+        _save_chat(body.case_id, "bot", "در اسناد یافت نشد.", "none", [])
         return {"answer": "در اسناد یافت نشد.", "sources": [], "mode": "none",
                 "needs_ocr": needs_ocr}
-    status = ollama_status()
     answer, mode = None, "extractive"
-    if status["available"] and status["model_present"]:
+    engine = engine_for(body.case_id)
+    if engine == "online":
+        with conn() as c:
+            cfg = online_config(c)
+        answer = cloud_answer(body.query, sources, cfg)
+        if answer:
+            mode = "online"
+    if not answer and engine in ("llm", "online"):
+        # online failure falls back to the local model automatically
         answer = llm_answer(body.query, sources)
         if answer:
             mode = "llm"
     if not answer:
         answer = extractive_answer(sources)
+    _save_chat(body.case_id, "user", body.query)
+    _save_chat(body.case_id, "bot", answer, mode, citations)
     return {"answer": answer, "sources": citations, "mode": mode,
             "needs_ocr": needs_ocr}
 
@@ -549,6 +1018,9 @@ def confirm_deadline(deadline_id: int, body: ConfirmIn):
                  datetime.now().isoformat(timespec="seconds")))
             task_id = cur.lastrowid
         touch_case(c, row["case_id"])
+        _audit(row["case_id"], "deadline_confirmed",
+               f"مهلت «{row['title']}» تأیید شد"
+               + (f" — مسئول: {body.assignee}" if body.assignee else ""), db=c)
         return {"confirmed": True, "task_id": task_id,
                 "dashboard": prevention.build_dashboard(c, row["case_id"])}
 
@@ -594,6 +1066,7 @@ def done_task(task_id: int):
             raise HTTPException(404, "وظیفه یافت نشد")
         c.execute("UPDATE tasks SET status='done' WHERE id=?", (task_id,))
         touch_case(c, row[0])
+        _audit(row[0], "task_done", f"وظیفه #{task_id} انجام شد", db=c)
         return {"done": True, "dashboard": prevention.build_dashboard(c, row[0])}
 
 
@@ -606,7 +1079,361 @@ def pay_receivable(recv_id: int):
             raise HTTPException(404, "مبلغ یافت نشد")
         c.execute("UPDATE receivables SET status='paid' WHERE id=?", (recv_id,))
         touch_case(c, row[0])
+        _audit(row[0], "receivable_paid", f"دریافتنی #{recv_id} پرداخت شد", db=c)
         return {"paid": True, "dashboard": prevention.build_dashboard(c, row[0])}
+
+
+# ------------------------------------------------------------ auth (PIN)
+_unlocked = False
+AUTH_OPEN_PATHS = {"/api/auth/status", "/api/auth/login"}
+
+
+def _pw_hash(password: str, salt: str) -> str:
+    return hashlib.sha256(f"{salt}:{password}".encode()).hexdigest()
+
+
+@app.get("/api/auth/status")
+def auth_status():
+    with conn() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='password_hash'"
+                        ).fetchone()
+    return {"has_password": bool(row), "unlocked": _unlocked or not row}
+
+
+class PasswordIn(BaseModel):
+    password: str
+
+
+@app.post("/api/auth/set")
+def auth_set(body: PasswordIn):
+    global _unlocked
+    if len(body.password) < 4:
+        raise HTTPException(400, "رمز باید دست‌کم ۴ نویسه باشد.")
+    salt = hashlib.sha256(os.urandom(16)).hexdigest()[:16]
+    with conn() as c:
+        c.execute("INSERT INTO settings(key,value) VALUES('password_hash',?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  (f"{salt}${_pw_hash(body.password, salt)}",))
+    _unlocked = True
+    return {"set": True, "unlocked": True}
+
+
+@app.post("/api/auth/login")
+def auth_login(body: PasswordIn):
+    global _unlocked
+    with conn() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='password_hash'"
+                        ).fetchone()
+    if not row:
+        _unlocked = True
+        return {"unlocked": True}
+    salt, _, digest = row[0].partition("$")
+    if not hmac.compare_digest(_pw_hash(body.password, salt), digest):
+        raise HTTPException(401, "رمز نادرست است.")
+    _unlocked = True
+    return {"unlocked": True}
+
+
+def _require_pro(feature: str) -> None:
+    with conn() as c:
+        if not license_mod.has_feature(c, feature):
+            raise HTTPException(
+                403, "این امکان در نسخه حرفه‌ای (Pro) فعال است.")
+
+
+# -------------------------------------------------------------- reminders
+@app.get("/api/cases/{case_id}/reminders")
+def reminders(case_id: int, days: int = 3):
+    with conn() as c:
+        dash = prevention.build_dashboard(c, case_id)
+    upcoming = []
+    for group in ("deadlines", "tasks"):
+        for item in dash[group]:
+            if item.get("status") in ("done", "rejected", "candidate"):
+                continue
+            left = item.get("days_left")
+            if left is not None and left <= days:
+                upcoming.append({**item, "kind": group})
+    for recv in dash["receivables"]:
+        if recv["status"] == "unpaid" and recv.get("days_left") is not None \
+                and recv["days_left"] <= days:
+            upcoming.append({**recv, "kind": "receivables"})
+    upcoming.sort(key=lambda x: (x["days_left"] is None, x["days_left"]))
+    return {"within_days": days, "items": upcoming}
+
+
+# ---------------------------------------------------------------- calendar
+@app.get("/api/cases/{case_id}/calendar")
+def calendar(case_id: int, year: int, month: int):
+    with conn() as c:
+        rows = c.execute(
+            "SELECT title, due_date, status FROM deadlines WHERE case_id=? "
+            "AND due_date IS NOT NULL", (case_id,)).fetchall()
+    days: dict[str, list] = {}
+    for r in rows:
+        jalali = prevention.gregorian_to_jalali(
+            datetime.fromisoformat(r[1]).date())
+        parts = jalali.split("/")
+        if len(parts) == 3 and int(parts[0]) == year and int(parts[1]) == month:
+            days.setdefault(parts[2], []).append(
+                {"title": r[0], "status": r[2], "due": r[1]})
+    dim, offset = prevention.jalali_month_info(year, month)
+    return {"year": year, "month": month, "days": days,
+            "days_in_month": dim, "first_offset": offset,
+            "weekdays": ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه",
+                         "چهارشنبه", "پنجشنبه", "جمعه"]}
+
+
+# --------------------------------------------------------------------- OCR
+def ocr_available() -> bool:
+    return shutil.which("tesseract") is not None
+
+
+@app.post("/api/documents/{doc_id}/ocr")
+def run_ocr(doc_id: int):
+    _require_pro("ocr")
+    if not ocr_available():
+        return {"ok": False, "available": False,
+                "message": "موتور OCR (Tesseract) روی این رایانه نصب نیست؛ "
+                           "صفحه همچنان با برچسب «نیازمند OCR» می‌ماند."}
+    import subprocess
+    with _lock, conn() as c:
+        row = c.execute("SELECT * FROM documents WHERE id=?",
+                        (doc_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "سند یافت نشد")
+        vault_file = next(VAULT_DIR.glob(f"{row['sha256']}.*"), None)
+        if not vault_file or vault_file.suffix.lower() != ".pdf":
+            return {"ok": False, "available": True,
+                    "message": "OCR فقط برای PDF پشتیبانی می‌شود."}
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(crypto_vault.decrypt_bytes(
+            DATA_DIR, vault_file.read_bytes())))
+        added = 0
+        max_ord = c.execute("SELECT COALESCE(MAX(ord),0) FROM chunks "
+                            "WHERE document_id=?", (doc_id,)).fetchone()[0]
+        for i, page in enumerate(reader.pages, start=1):
+            existing = c.execute("SELECT 1 FROM chunks WHERE document_id=? "
+                                 "AND page=?", (doc_id, i)).fetchone()
+            if existing:
+                continue
+            for img_i, image in enumerate(page.images):
+                tmp = DATA_DIR / f"ocr_{doc_id}_{i}_{img_i}.png"
+                tmp.write_bytes(image.data)
+                out = tmp.with_suffix("")
+                try:
+                    subprocess.run(["tesseract", str(tmp), str(out),
+                                    "-l", "fas+eng"], check=True,
+                                   capture_output=True, timeout=120)
+                    text = normalize_text(
+                        out.with_suffix(".txt").read_text(
+                            encoding="utf-8", errors="replace"))
+                except Exception:
+                    text = ""
+                finally:
+                    tmp.unlink(missing_ok=True)
+                    out.with_suffix(".txt").unlink(missing_ok=True)
+                if text:
+                    max_ord += 1
+                    c.execute("INSERT INTO chunks(document_id,page,ord,text) "
+                              "VALUES(?,?,?,?)",
+                              (doc_id, i, max_ord,
+                               crypto_vault.encrypt_text(DATA_DIR, text)))
+                    added += 1
+        c.execute("UPDATE documents SET pages_without_text=0 WHERE id=?",
+                  (doc_id,))
+        return {"ok": True, "available": True, "pages_ocr_done": added}
+
+
+# ---------------------------------------------------------------- AI tools
+def _llm_summarize(text: str) -> str | None:
+    status = ollama_status()
+    if not (status["available"] and status["model_present"]):
+        return None
+    messages = [
+        {"role": "system", "content": "سند زیر را به فارسی، کوتاه و نکته‌ای "
+                                      "خلاصه کن. فقط از متن سند استفاده کن."},
+        {"role": "user", "content": text[:6000]},
+    ]
+    payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
+                          "stream": False,
+                          "options": {"num_ctx": NUM_CTX, "temperature": 0.3}}
+                         ).encode("utf-8")
+    req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return (data.get("message") or {}).get("content")
+    except Exception:
+        return None
+
+
+@app.post("/api/documents/{doc_id}/summarize")
+def summarize_document(doc_id: int):
+    _require_pro("ai_tools")
+    with conn() as c:
+        if not c.execute("SELECT 1 FROM documents WHERE id=?",
+                         (doc_id,)).fetchone():
+            raise HTTPException(404, "سند یافت نشد")
+        return ai_tools.summarize(c, doc_id, _llm_summarize)
+
+
+class LetterIn(BaseModel):
+    kind: str
+    title: str = ""
+    amount: str = ""
+    due: str = ""
+
+
+@app.post("/api/cases/{case_id}/letters")
+def draft_letter(case_id: int, body: LetterIn):
+    _require_pro("ai_tools")
+    with conn() as c:
+        case = c.execute("SELECT title FROM cases WHERE id=?",
+                         (case_id,)).fetchone()
+        if not case:
+            raise HTTPException(404, "پرونده یافت نشد")
+        result = ai_tools.draft_letter(body.kind, case[0], body.title,
+                                       body.amount, body.due)
+    if not result.get("ok"):
+        raise HTTPException(400, result["error"])
+    return result
+
+
+class CompareIn(BaseModel):
+    doc_a: int
+    doc_b: int
+
+
+@app.post("/api/cases/{case_id}/compare")
+def compare(case_id: int, body: CompareIn):
+    _require_pro("ai_tools")
+    with conn() as c:
+        return ai_tools.compare_documents(c, body.doc_a, body.doc_b)
+
+
+# ----------------------------------------------------------------- reports
+@app.get("/api/cases/{case_id}/reports/excel")
+def report_excel(case_id: int):
+    _require_pro("reports")
+    from openpyxl import Workbook
+    with conn() as c:
+        dash = prevention.build_dashboard(c, case_id)
+        case = c.execute("SELECT title FROM cases WHERE id=?",
+                         (case_id,)).fetchone()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "مهلت‌ها"
+    ws.append(["عنوان", "سررسید (شمسی)", "وضعیت", "مسئول"])
+    for d in dash["deadlines"]:
+        ws.append([d["title"], d["due_jalali"], d["status"], d["assignee"]])
+    ws2 = wb.create_sheet("وظایف")
+    ws2.append(["عنوان", "مسئول", "سررسید", "وضعیت"])
+    for t in dash["tasks"]:
+        ws2.append([t["title"], t["assignee"], t["due_date"], t["status"]])
+    ws3 = wb.create_sheet("دریافتنی‌ها")
+    ws3.append(["مبلغ", "سررسید", "وضعیت"])
+    for r in dash["receivables"]:
+        ws3.append([r["amount_text"], r["due_date"], r["status"]])
+    ws4 = wb.create_sheet("چک‌لیست")
+    ws4.append(["مورد", "وضعیت"])
+    for item in dash["checklist"]:
+        ws4.append([item["label"], "کامل" if item["ok"] else "ناقص"])
+    out = DATA_DIR / f"report_{case_id}.xlsx"
+    wb.save(out)
+    return FileResponse(out, filename=f"report-{case[0]}.xlsx",
+                        media_type="application/vnd.openxmlformats-"
+                                   "officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/cases/{case_id}/reports/print")
+def report_print(case_id: int):
+    _require_pro("reports")
+    with conn() as c:
+        dash = prevention.build_dashboard(c, case_id)
+        case = c.execute("SELECT title, client FROM cases WHERE id=?",
+                         (case_id,)).fetchone()
+    rows = "".join(
+        f"<tr><td>{d['title']}</td><td>{d['due_jalali']}</td>"
+        f"<td>{d['status']}</td><td>{d['assignee'] or ''}</td></tr>"
+        for d in dash["deadlines"])
+    from fastapi.responses import HTMLResponse
+    html = f"""<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<title>گزارش پرونده</title><style>body{{font-family:Tahoma}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #999;padding:6px}}</style></head>
+<body><h2>گزارش پرونده: {case[0]}</h2><p>موکل: {case[1] or ''} — امتیاز سلامت: {dash['health']['score']} ({dash['health']['label']})</p>
+<table><tr><th>مهلت</th><th>سررسید (شمسی)</th><th>وضعیت</th><th>مسئول</th></tr>{rows}</table>
+<p>این گزارش توسط دستیار اسناد تولید شده و صرفاً اطلاع‌رسانی است.</p>
+<script>window.onload=()=>window.print()</script></body></html>"""
+    return HTMLResponse(html)
+
+
+# ------------------------------------------------------------------ backup
+BACKUP_DIR = DATA_DIR / "backups"
+
+
+def make_backup() -> Path:
+    import zipfile
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = BACKUP_DIR / f"backup-{stamp}.zip"
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        if DB_PATH.exists():
+            z.write(DB_PATH, "app.db")
+        key_file = DATA_DIR / ".vaultkey"
+        if key_file.exists():
+            z.write(key_file, ".vaultkey")  # needed to decrypt the backup
+        for f in VAULT_DIR.glob("*"):
+            z.write(f, f"vault/{f.name}")
+    backups = sorted(BACKUP_DIR.glob("backup-*.zip"))
+    for old in backups[:-7]:
+        old.unlink(missing_ok=True)
+    return target
+
+
+@app.post("/api/system/backup")
+def backup_create():
+    target = make_backup()
+    return {"created": target.name, "size": target.stat().st_size}
+
+
+@app.get("/api/system/backup")
+def backup_list():
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    return [{"name": f.name, "size": f.stat().st_size,
+             "created": datetime.fromtimestamp(f.stat().st_mtime).isoformat()}
+            for f in sorted(BACKUP_DIR.glob("backup-*.zip"), reverse=True)]
+
+
+@app.get("/api/system/backup/{name}")
+def backup_download(name: str):
+    target = BACKUP_DIR / Path(name).name
+    if not target.exists():
+        raise HTTPException(404, "پشتیبان یافت نشد")
+    return FileResponse(target, filename=target.name,
+                        media_type="application/zip")
+
+
+# ------------------------------------------------------------ update check
+@app.get("/api/system/update-check")
+def update_check():
+    with conn() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='update_feed_url'"
+                        ).fetchone()
+    if not row:
+        return {"configured": False, "current": APP_VERSION,
+                "message": "نشانی به‌روزرسانی تنظیم نشده است (پشتیبانی آن را "
+                           "تنظیم می‌کند)."}
+    try:
+        with urllib.request.urlopen(row[0], timeout=4) as resp:
+            feed = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return {"configured": True, "current": APP_VERSION,
+                "message": "سرور به‌روزرسانی در دسترس نیست (آفلاین)."}
+    latest = str(feed.get("version", APP_VERSION))
+    return {"configured": True, "current": APP_VERSION, "latest": latest,
+            "update_available": latest != APP_VERSION,
+            "url": feed.get("url"), "notes": feed.get("notes", "")}
 
 
 # static renderer (served so the same UI works in Electron and web preview)
@@ -621,6 +1448,15 @@ if STATIC_DIR.exists():
 @app.on_event("startup")
 def _startup():
     init_storage()
+    try:  # daily automatic backup, keep the newest 7
+        backups = sorted((DATA_DIR / "backups").glob("backup-*.zip")) \
+            if (DATA_DIR / "backups").exists() else []
+        stale = not backups or (datetime.now().timestamp()
+                                - backups[-1].stat().st_mtime) > 86400
+        if stale:
+            make_backup()
+    except Exception:
+        pass  # backup must never block startup
 
 
 if __name__ == "__main__":

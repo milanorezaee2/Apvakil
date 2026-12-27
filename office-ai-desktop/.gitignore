@@ -1,4 +1,6 @@
+.venv/
 node_modules/
+backend/license_secret.py
 release/
 dist/
 build/

@@ -2,16 +2,16 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'">
-<title>دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
+<title>سندیار — دستیار هوشمند اسناد</title>
+<link rel="stylesheet" href="/static/styles.css?v=5">
 </head>
-<body>
-  <!-- Custom frameless title bar: icon+title on the right, window buttons on the left -->
+<body data-view="home">
+  <!-- Frameless title bar -->
   <header id="titlebar">
     <div class="titlebar-brand">
-      <img src="/static/assets/icon.svg" alt="" class="app-icon">
-      <span>دستیار هوشمند اسناد</span>
+      <img src="/static/assets/logo.png" alt="" class="app-icon">
+      <span class="brand-name">سندیار</span>
       <span class="titlebar-badge">کاملاً آفلاین</span>
     </div>
     <div class="window-controls">
@@ -21,70 +21,203 @@
     </div>
   </header>
 
-  <nav id="menubar">
-    <button data-menu="file">پرونده</button>
-    <button data-menu="docs">اسناد</button>
-    <button data-menu="tools">ابزارها</button>
-    <button data-menu="help">راهنما</button>
-    <span class="menubar-spacer"></span>
-    <span id="menubar-hint">اسناد شما هرگز از این رایانه خارج نمی‌شوند.</span>
-  </nav>
-
-  <div id="toolbar">
-    <input id="global-search" type="search" placeholder="جست‌وجو در پرونده‌ها و اسناد…">
-    <select id="toolbar-case"></select>
-    <button id="btn-create-sample" class="primary">ایجاد پرونده نمونه</button>
-  </div>
-
-  <div id="layout">
+  <div id="app">
+    <!-- Side navigation -->
+    <aside id="sidenav">
+      <div class="side-brand">
+        <img src="/static/assets/logo.png" alt="سندیار" class="side-logo">
+        <div class="side-brand-text"><b>سندیار</b><span>دستیار هوشمند اسناد</span></div>
+      </div>
+      <button id="nav-home" class="nav-btn active">🏠 خانه</button>
+      <button id="nav-chat" class="nav-btn">💬 گفت‌وگو با اسناد</button>
+      <button id="nav-prevention" class="nav-btn">🛡️ مهلت‌ها و هشدارها <span id="alert-badge" class="badge hidden">۰</span></button>
+      <button id="nav-calendar" class="nav-btn">📅 تقویم</button>
+      <button id="nav-tools" class="nav-btn">🧰 ابزارها</button>
+      <div class="sidenav-foot">🔒 اسناد شما هرگز از این رایانه خارج نمی‌شوند.</div>
+    </aside>
+    <!-- Cases & documents panel -->
     <aside id="sidebar">
-      <section class="card" id="model-card">
-        <h3>وضعیت مدل هوش مصنوعی</h3>
-        <p id="model-status">در حال بررسی…</p>
-        <p class="muted" id="model-name">qwen3:4b-instruct-2507-q4_K_M</p>
-        <p class="muted" id="model-fallback">بدون مدل هم پاسخ استخراجی از متن اسناد داده می‌شود.</p>
-      </section>
+      <div class="panel-head">
+        <h2>📁 پرونده‌ها</h2>
+        <button id="btn-create-sample" class="btn-gold">✦ پرونده نمونه</button>
+      </div>
+      <input id="global-search" type="search" placeholder="جست‌وجو در پرونده‌ها…">
+      <select id="toolbar-case"></select>
 
-      <nav id="view-nav">
-        <button id="nav-chat" class="nav-btn active">💬 گفت‌وگو</button>
-        <button id="nav-prevention" class="nav-btn">🛡️ موتور پیشگیری <span id="alert-badge" class="badge hidden">۰</span></button>
-      </nav>
-
-      <section class="card">
-        <h3>پرونده جدید</h3>
+      <details class="fold">
+        <summary>➕ پرونده جدید بساز</summary>
         <input id="new-case-title" placeholder="عنوان پرونده (مثلاً قرارداد آقای رضایی)">
         <input id="new-case-client" placeholder="نام موکل / مشتری">
-        <button id="btn-new-case" class="primary block">＋ ساخت پرونده</button>
-      </section>
+        <button id="btn-new-case" class="primary block">ساخت پرونده</button>
+      </details>
 
-      <section class="card grow">
-        <h3>پرونده‌ها</h3>
-        <ul id="cases-list" class="list"></ul>
-      </section>
+      <h3 class="panel-sub">همه پرونده‌ها</h3>
+      <ul id="cases-list" class="list"></ul>
 
-      <section class="card grow">
-        <h3>اسناد پرونده</h3>
-        <div id="drop-zone">فایل را اینجا رها کنید یا کلیک کنید<br>
-          <small>PDF, DOCX, XLSX, TXT</small></div>
-        <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" hidden>
-        <ul id="documents-list" class="list"></ul>
-      </section>
+      <h3 class="panel-sub">اسناد این پرونده</h3>
+      <div id="drop-zone">
+        <div class="dz-icon">⬆</div>
+        فایل را اینجا رها کنید یا کلیک کنید
+        <small>PDF، Word، Excel، متن</small>
+      </div>
+      <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" hidden>
+      <ul id="documents-list" class="list"></ul>
     </aside>
 
+    <!-- Main -->
     <main id="main">
+      <!-- Home dashboard -->
+      <section id="view-home" class="view">
+        <div class="home-wrap">
+          <h1 class="home-title">سلام! 👋 چه کاری برایتان انجام بدهم؟</h1>
+          <p class="home-sub">یکی از کارت‌های زیر را بزنید. همه‌چیز ساده است و اسنادتان فقط روی همین رایانه می‌ماند.</p>
+
+          <div class="home-grid">
+            <button class="home-card c-blue" data-goto="chat">
+              <span class="hc-icon">💬</span>
+              <span class="hc-title">از اسنادت بپرس</span>
+              <span class="hc-desc">سؤال بنویسید؛ جواب را از فایل‌هایتان پیدا می‌کنم، با نام فایل و شماره صفحه.</span>
+            </button>
+
+            <button class="home-card c-orange" data-goto="prevention">
+              <span class="hc-icon">🛡️</span>
+              <span class="hc-title">مهلت‌ها و هشدارها</span>
+              <span class="hc-desc">مهلت‌های نزدیک و کارهای عقب‌افتاده: <b id="home-alerts-count">—</b></span>
+            </button>
+
+            <button class="home-card c-green" data-goto="chat">
+              <span class="hc-icon">📁</span>
+              <span class="hc-title">پرونده‌های من</span>
+              <span class="hc-desc"><b id="home-cases-count">۰</b> پرونده • <b id="home-docs-count">۰</b> سند</span>
+            </button>
+
+            <button class="home-card c-violet" data-goto="calendar">
+              <span class="hc-icon">📅</span>
+              <span class="hc-title">تقویم</span>
+              <span class="hc-desc">مهلت‌ها و کارها را روی تقویم شمسی ببینید.</span>
+            </button>
+
+            <button class="home-card c-teal" data-goto="tools">
+              <span class="hc-icon">🧰</span>
+              <span class="hc-title">ابزارها</span>
+              <span class="hc-desc">خلاصه سند، نامه آماده، گزارش، پشتیبان‌گیری و تنظیمات.</span>
+            </button>
+
+            <button class="home-card c-amber" id="home-sample">
+              <span class="hc-icon">✦</span>
+              <span class="hc-title">امتحان کردن برنامه</span>
+              <span class="hc-desc">یک پرونده نمونه می‌سازم تا اول بی‌خطر همه‌چیز را امتحان کنید.</span>
+            </button>
+          </div>
+
+          <div class="home-info">
+            <span>🤖 مدل هوش مصنوعی:</span>
+            <b id="model-status">در حال بررسی…</b>
+            <span class="muted" id="model-name">qwen3:4b-instruct-2507-q4_K_M</span>
+            <span class="muted" id="model-fallback">بدون مدل هم پاسخ از متن اسناد داده می‌شود.</span>
+          </div>
+        </div>
+      </section>
+
       <!-- Chat view -->
-      <section id="view-chat" class="view">
-        <div id="chat-messages"></div>
+      <section id="view-chat" class="view hidden">
+        <div id="chat-scroll">
+          <div id="chat-hero">
+            <h1>💬 از اسنادتان بپرسید</h1>
+            <p>پاسخ‌ها فقط از فایل‌های خودتان ساخته می‌شوند، با نام فایل و شماره صفحه.</p>
+            <div class="chips">
+              <button class="chip-q" data-q="مهلت پرداخت قرارداد نمونه کی است؟">مهلت پرداخت قرارداد کی است؟</button>
+              <button class="chip-q" data-q="مبلغ کل قرارداد چقدر است؟">مبلغ کل قرارداد چقدر است؟</button>
+              <button class="chip-q" data-q="موعد تحویل چه زمانی است؟">موعد تحویل چه زمانی است؟</button>
+              <button class="chip-q" id="hero-sample">✦ ساخت پرونده نمونه برای امتحان</button>
+            </div>
+          </div>
+          <div id="chat-messages"></div>
+        </div>
         <div id="chat-context-bar" class="muted">پرونده‌ای انتخاب نشده است.</div>
         <form id="chat-form">
-          <input id="chat-input" placeholder="پرسش خود را از اسناد بپرسید… مثلاً: مهلت پرداخت قرارداد آقای رضایی کی است؟" autocomplete="off">
-          <button type="submit" class="primary">پرسیدن</button>
+          <input id="chat-input" placeholder="پرسش خود را اینجا بنویسید…" autocomplete="off">
+          <button type="submit" class="send-btn" title="پرسیدن">➤</button>
         </form>
       </section>
 
       <!-- Prevention view -->
       <section id="view-prevention" class="view hidden">
+        <div class="page-head"><h2>🛡️ مهلت‌ها و هشدارها</h2><p class="muted">مهلت‌ها، دریافتنی‌ها و ناقصی اسناد — پیش از اینکه دیر شود.</p></div>
         <div id="prevention-root"></div>
+      </section>
+
+      <!-- Jalali calendar view -->
+      <section id="view-calendar" class="view hidden">
+        <div class="cal-head">
+          <button id="cal-prev" class="ghost-btn">ماه قبل ›</button>
+          <h3 id="cal-title"></h3>
+          <button id="cal-next" class="ghost-btn">‹ ماه بعد</button>
+        </div>
+        <div id="calendar-grid"></div>
+        <div id="cal-day-detail" class="pv-card"></div>
+      </section>
+
+      <!-- Tools view -->
+      <section id="view-tools" class="view hidden">
+        <div class="page-head"><h2>🧰 ابزارها</h2><p class="muted">خلاصه‌سازی، مقایسه، گزارش، پشتیبان و تنظیمات.</p></div>
+        <div class="pv-card">
+          <h3>🤖 ابزارهای هوش مصنوعی <span class="muted">(نسخه حرفه‌ای)</span></h3>
+          <select id="tool-doc"></select>
+          <div class="tool-row">
+            <button data-tool="summarize">✍️ خلاصه کردن سند</button>
+            <button data-tool="ocr">📄 خواندن اسکن (OCR)</button>
+          </div>
+          <div class="tool-row">
+            <select id="cmp-a"></select><select id="cmp-b"></select>
+            <button data-tool="compare">🔍 مقایسه دو سند</button>
+          </div>
+          <div class="tool-row">
+            <select id="letter-kind">
+              <option value="payment_warning">نامه یادآوری پرداخت</option>
+              <option value="follow_up">نامه پیگیری مهلت</option>
+              <option value="delivery_request">نامه درخواست تحویل</option>
+            </select>
+            <input id="letter-title" placeholder="موضوع / عنوان مهلت">
+            <button data-tool="letter">📝 ساختن پیش‌نویس نامه</button>
+          </div>
+          <pre id="tool-output"></pre>
+        </div>
+        <div class="pv-card">
+          <h3>📑 گزارش‌ها <span class="muted">(نسخه حرفه‌ای)</span></h3>
+          <button data-tool="excel">دانلود گزارش Excel</button>
+          <button data-tool="print">گزارش چاپی (PDF)</button>
+        </div>
+        <div class="pv-card">
+          <h3>💾 نسخه پشتیبان</h3>
+          <button data-tool="backup">ساختن پشتیبان الان</button>
+          <ul id="backup-list" class="list"></ul>
+        </div>
+        <div class="pv-card">
+          <h3>🔐 رمز ورود برنامه</h3>
+          <input id="new-password" type="password" placeholder="رمز جدید (دست‌کم ۴ نویسه)">
+          <button data-tool="set-password">ذخیره رمز</button>
+          <p class="muted">با رمز، هر بار برنامه باز شود اول رمز می‌خواهد.</p>
+        </div>
+        <div class="pv-card">
+          <h3>🌐 حالت آنلاین (اختیاری)</h3>
+          <p class="muted">⚠️ در حالت آنلاین، بخش‌هایی از اسناد برای پاسخ‌گویی به اینترنت فرستاده می‌شود.
+            فقط برای پرونده‌هایی فعال کنید که حساس نیستند. پیش‌فرض برنامه همیشه آفلاین است.</p>
+          <label class="check-row"><input type="checkbox" id="online-enabled"> فعال کردن حالت آنلاین</label>
+          <input id="online-base" dir="ltr" placeholder="https://api.openai.com/v1" value="https://api.openai.com/v1">
+          <input id="online-model" dir="ltr" placeholder="gpt-4o-mini" value="gpt-4o-mini">
+          <input id="online-key" type="password" dir="ltr" placeholder="API Key (خالی = بدون تغییر)">
+          <div class="tool-row">
+            <button data-tool="online-save">ذخیره تنظیمات آنلاین</button>
+            <button data-tool="case-online" id="btn-case-online">اجازه آنلاین برای این پرونده</button>
+          </div>
+          <p id="online-state" class="muted"></p>
+        </div>
+        <div class="pv-card">
+          <h3>🔄 به‌روزرسانی</h3>
+          <button data-tool="update-check">بررسی نسخه جدید</button>
+          <p id="update-result" class="muted"></p>
+        </div>
       </section>
     </main>
   </div>
@@ -97,8 +230,36 @@
     <span>داده‌ها: %LOCALAPPDATA%\OfficeAssistant\data</span>
   </footer>
 
+  <!-- Password lock overlay -->
+  <div id="auth-overlay" class="hidden">
+    <div class="license-box">
+      <h2>🔐 برنامه قفل است</h2>
+      <p>رمز ورود را وارد کنید:</p>
+      <input id="auth-password" type="password" placeholder="رمز ورود">
+      <button id="btn-auth-login" class="primary block">باز کردن</button>
+    </div>
+  </div>
+
+  <!-- Activation overlay -->
+  <div id="license-overlay" class="hidden">
+    <div class="license-box">
+      <h2>فعال‌سازی برنامه</h2>
+      <p id="license-message"></p>
+      <label>کد این رایانه (این کد را برای فروشنده بفرستید):</label>
+      <div class="machine-row">
+        <code id="machine-code">…</code>
+        <button id="btn-copy-machine">کپی</button>
+      </div>
+      <label for="license-key">کد فعال‌سازی دریافتی:</label>
+      <input id="license-key" dir="ltr" placeholder="OA2-XXXXX-...">
+      <button id="btn-activate" class="primary block">فعال‌سازی</button>
+      <p class="muted">بدون کد، برنامه ۷ روز به‌صورت آزمایشی کار می‌کند.</p>
+    </div>
+  </div>
+
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js"></script>
-  <script src="/static/renderer.js"></script>
+  <script src="/static/prevention.js?v=5"></script>
+  <script src="/static/renderer.js?v=5"></script>
+  <script src="/static/tools.js?v=5"></script>
 </body>
 </html>

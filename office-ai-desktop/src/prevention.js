@@ -16,11 +16,13 @@
       '<p class="muted">هشداری وجود ندارد.</p>';
 
     const deadlineRows = dash.deadlines.map((d) => {
-      const actions = d.status === 'candidate'
+      const manage = `<button data-act="deadline-edit" data-id="${d.id}">ویرایش</button>
+           <button data-act="deadline-delete" data-id="${d.id}">حذف</button>`;
+      const actions = (d.status === 'candidate'
         ? `<input class="assignee-input" id="asg-${d.id}" placeholder="مسئول (اختیاری)">
            <button class="confirm" data-act="confirm" data-id="${d.id}">تأیید</button>
            <button data-act="reject" data-id="${d.id}">رد</button>`
-        : d.status;
+        : d.status) + ' ' + manage;
       return `<tr><td>${d.title}</td><td>${d.due_jalali}</td>
         <td class="${urgClass(d.urgency)}">${d.urgency_fa}${d.days_left !== null && d.days_left !== undefined ? ` (${faNum(d.days_left)} روز)` : ''}</td>
         <td>${d.source_filename || ''}</td><td>${actions}</td></tr>`;
@@ -61,8 +63,11 @@
       <p class="muted">امروز: ${dash.today.jalali} (${dash.today.gregorian}) — مهلت‌های «نامزد» تا تأیید شما هیچ اثری ندارند.</p>
       <div class="pv-card"><h3>🔔 هشدارها</h3>${alertsHtml}
         <button data-act="re-extract">استخراج دوباره از اسناد</button></div>
-      <div class="pv-card"><h3>مهلت‌ها</h3><table class="pv"><tr><th>عنوان</th><th>سررسید (شمسی)</th><th>وضعیت</th><th>سند منبع</th><th>اقدام</th></tr>${deadlineRows}</table></div>
-      <div class="pv-card"><h3>وظایف</h3><table class="pv"><tr><th>عنوان</th><th>مسئول</th><th>سررسید</th><th>وضعیت</th><th>اقدام</th></tr>${taskRows}</table></div>
+      <div class="pv-card"><h3>مهلت‌ها</h3><table class="pv"><tr><th>عنوان</th><th>سررسید (شمسی)</th><th>وضعیت</th><th>سند منبع</th><th>اقدام</th></tr>${deadlineRows}</table>
+        <div class="tool-row"><input id="dl-title" placeholder="مهلت جدید (دستی)"><input id="dl-date" type="date"><input id="dl-asg" placeholder="مسئول"><button class="confirm" data-act="deadline-add">＋ افزودن مهلت</button></div></div>
+      <div class="pv-card"><h3>وظایف</h3><table class="pv"><tr><th>عنوان</th><th>مسئول</th><th>سررسید</th><th>وضعیت</th><th>اقدام</th></tr>${taskRows}</table>
+        <div class="tool-row"><input id="tk-title" placeholder="وظیفه جدید"><input id="tk-asg" placeholder="مسئول"><input id="tk-date" type="date"><button class="confirm" data-act="task-create">＋ افزودن وظیفه</button></div></div>
+      <div class="pv-card"><h3>📜 گزارش کارها (کی چه کاری کرده)</h3><div id="audit-list"><span class="muted">…</span></div></div>
       <div class="pv-card"><h3>دریافتنی‌ها</h3><table class="pv"><tr><th>مبلغ</th><th>سررسید</th><th>وضعیت</th><th>اقدام</th></tr>${recvRows}</table></div>
       <div class="pv-card"><h3>چک‌لیست کامل‌بودن اسناد</h3>${checklistHtml}</div>
       <div class="pv-card"><h3>ناسازگاری‌های احتمالی (فقط برای بررسی انسانی)</h3>${inconsistenciesHtml}</div>`;
