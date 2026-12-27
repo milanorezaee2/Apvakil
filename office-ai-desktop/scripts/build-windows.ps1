@@ -31,3 +31,9 @@ Write-Host "==> Building NSIS installer" -ForegroundColor Cyan
 npm run dist:win
 
 Write-Host "==> Done: release\OfficeAssistant Setup *.exe" -ForegroundColor Green
+$setup = Get-ChildItem release\*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($setup) {
+  $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash
+  Write-Host "SHA256: $hash" -ForegroundColor Cyan
+  Write-Host "Before selling: scan this file at https://www.virustotal.com and test it on a clean Windows (see sales\WINDOWS_TEST_CHECKLIST_FA.md)." -ForegroundColor Yellow
+}
