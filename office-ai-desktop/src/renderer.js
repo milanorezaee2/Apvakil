@@ -101,6 +101,7 @@
       : 'پرونده انتخاب‌شده: —';
     await loadCases();
     await loadDocuments();
+    await loadChatHistory();
     if (id) await refreshPreventionBadge();
     else $('alert-badge').classList.add('hidden');
     if (currentView === 'prevention') await showPrevention();
@@ -220,18 +221,81 @@
     if (!q) return;
     $('chat-input').value = '';
     addMessage('user', q);
-    const pending = addMessage('bot', 'در حال جست‌وجو در اسناد…');
+    const bubble = addMessage('bot', 'در حال جست‌وجو در اسناد…');
+    let textNode = bubble.firstChild;
+    let answer = '', meta = null, started = false;
     try {
-      const r = await api('/api/chat', {
-        method: 'POST',
+      const headers = { 'Content-Type': 'application/json' };
+      if (session.token) headers['X-Session-Token'] = session.token;
+      const res = await fetch(`${session.baseUrl}/api/chat/stream`, {
+        method: 'POST', headers,
         body: JSON.stringify({ query: q, case_id: currentCaseId }),
       });
-      pending.remove();
-      addMessage('bot', r.answer, r);
+      if (!res.ok || !res.body) throw new Error('stream unavailable');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop();
+        for (const raw of events) {
+          const line = raw.trim();
+          if (!line.startsWith('data:')) continue;
+          const obj = JSON.parse(line.slice(5));
+          if (obj.type === 'sources') {
+            meta = { sources: obj.sources, needs_ocr: obj.needs_ocr, mode: '' };
+          } else if (obj.type === 'delta') {
+            if (!started) { textNode.textContent = ''; started = true; }
+            answer += obj.text;
+            textNode.textContent = answer;
+            $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+          } else if (obj.type === 'done' && meta) {
+            meta.mode = obj.mode;
+          }
+        }
+      }
+      if (meta && answer) {
+        // rebuild bubble with citations/mode chips now that we know them
+        const keep = answer;
+        bubble.remove();
+        addMessage('bot', keep, meta);
+        return;
+      }
+      if (!answer) throw new Error('empty stream');
     } catch (e) {
-      pending.remove();
-      addMessage('bot', `خطا: ${e.message}`);
+      // graceful fallback to the non-streaming endpoint
+      try {
+        const r = await api('/api/chat', {
+          method: 'POST',
+          body: JSON.stringify({ query: q, case_id: currentCaseId }),
+        });
+        bubble.remove();
+        addMessage('bot', r.answer, r);
+      } catch (e2) {
+        bubble.remove();
+        addMessage('bot', `خطا: ${e2.message}`);
+      }
     }
+  }
+
+  async function loadChatHistory() {
+    const box = $('chat-messages');
+    box.innerHTML = '';
+    if (!currentCaseId) return;
+    try {
+      const items = await api(`/api/cases/${currentCaseId}/chat`);
+      for (const m of items) {
+        if (m.role === 'user') addMessage('user', m.text);
+        else addMessage('bot', m.text, m.sources && m.sources.length
+          ? { sources: m.sources, mode: m.mode } : null);
+      }
+      if (!items.length) {
+        addMessage('bot', 'گفت‌وگوی این پرونده خالی است؛ پرسش خود را بپرسید.');
+      }
+    } catch (e) { /* history is best-effort */ }
   }
 
   // ------------------------------------------------------------- prevention

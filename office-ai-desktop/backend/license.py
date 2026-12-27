@@ -26,11 +26,29 @@ from datetime import date, timedelta
 
 TRIAL_DAYS = 7
 
-# The seller MUST override this (env var on the seller machine for the key
-# generator, and the same value baked/ set when building the installer).
-# Anyone who knows the secret can mint keys, so treat it like a password.
-SECRET = os.environ.get(
-    "OFFICE_LICENSE_SECRET", "CHANGE-ME-before-selling-7f3a9c51").encode()
+# Secret resolution (first hit wins):
+#  1. OFFICE_LICENSE_SECRET env var
+#  2. backend/license_secret.py - generated at build time by
+#     scripts/build-windows.ps1 with a fresh random value (git-ignored,
+#     never committed). The seller's key generator imports this module,
+#     so both sides automatically share the same secret.
+#  3. A clearly-marked development default (status() reports it so the
+#     seller sees the warning before shipping).
+_DEFAULT_SECRET = "CHANGE-ME-before-selling-7f3a9c51"
+
+
+def _resolve_secret() -> tuple[bytes, bool]:
+    env = os.environ.get("OFFICE_LICENSE_SECRET")
+    if env:
+        return env.encode(), False
+    try:
+        from license_secret import SECRET as file_secret  # type: ignore
+        return str(file_secret).encode(), False
+    except Exception:
+        return _DEFAULT_SECRET.encode(), True
+
+
+SECRET, SECRET_IS_DEFAULT = _resolve_secret()
 
 
 def machine_id() -> str:

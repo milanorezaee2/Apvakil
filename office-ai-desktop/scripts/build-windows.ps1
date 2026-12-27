@@ -4,6 +4,12 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
+Write-Host "==> Preparing license secret (generated once, never committed)" -ForegroundColor Cyan
+if (-not (Test-Path backend\license_secret.py)) {
+  python -c "import secrets; open(r'backend/license_secret.py','w',encoding='utf-8').write('SECRET = ' + repr(secrets.token_urlsafe(32)) + '\n')"
+  Write-Host "Created backend\license_secret.py - keep it private; the key generator uses the same secret." -ForegroundColor Yellow
+}
+
 Write-Host "==> Installing Python dependencies + PyInstaller" -ForegroundColor Cyan
 python -m pip install -r backend\requirements.txt pyinstaller
 

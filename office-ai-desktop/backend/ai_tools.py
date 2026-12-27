@@ -10,6 +10,7 @@ import re
 import sqlite3
 from collections import Counter
 
+import crypto_vault
 import prevention
 
 
@@ -17,7 +18,8 @@ def doc_text(conn: sqlite3.Connection, document_id: int,
              limit: int = 6000) -> str:
     rows = conn.execute("SELECT text FROM chunks WHERE document_id=? "
                         "ORDER BY ord", (document_id,)).fetchall()
-    return "\n".join(r[0] for r in rows)[:limit]
+    return "\n".join(crypto_vault.decrypt_text(None, r[0])
+                     for r in rows)[:limit]
 
 
 def key_sentences(text: str, count: int = 5) -> list[str]:

@@ -13,6 +13,13 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta
 
+import crypto_vault
+
+
+def _dec(text: str) -> str:
+    """Chunks are encrypted at rest; legacy plaintext passes through."""
+    return crypto_vault.decrypt_text(None, text)
+
 try:
     import jdatetime
 except ImportError:  # pragma: no cover - handled by requirements
@@ -81,6 +88,21 @@ def jalali_to_gregorian(jy: int, jm: int, jd: int) -> date | None:
         return None
 
 
+def jalali_month_info(year: int, month: int) -> tuple[int, int]:
+    """(days_in_month, first-day offset) with Saturday as first column."""
+    if jdatetime is None:
+        return 30, 0
+    first = jdatetime.date(year, month, 1)
+    if month == 12:
+        nxt = jdatetime.date(year + 1, 1, 1)
+    else:
+        nxt = jdatetime.date(year, month + 1, 1)
+    days = (nxt - first).days
+    # jdatetime.weekday(): Monday=0 .. Sunday=6 -> Saturday-first offset
+    offset = (first.weekday() + 2) % 7
+    return days, offset
+
+
 def gregorian_to_jalali(d: date) -> str:
     if jdatetime is None:
         return d.isoformat()
@@ -142,7 +164,7 @@ def extract_candidates(conn: sqlite3.Connection, case_id: int) -> dict:
         "SELECT c.text, c.document_id FROM chunks c "
         "JOIN documents d ON d.id = c.document_id WHERE d.case_id = ? "
         "ORDER BY c.document_id, c.ord", (case_id,)).fetchall()
-    full = "\n".join(r[0] for r in rows)
+    full = "\n".join(_dec(r[0]) for r in rows)
     offsets, pos = [], 0
     for r in rows:
         offsets.append((pos, r[1]))
@@ -256,7 +278,7 @@ def case_full_text(conn: sqlite3.Connection, case_id: int) -> str:
     rows = conn.execute(
         "SELECT c.text FROM chunks c JOIN documents d ON d.id=c.document_id "
         "WHERE d.case_id=? ORDER BY c.document_id, c.ord", (case_id,)).fetchall()
-    return "\n".join(r[0] for r in rows)
+    return "\n".join(_dec(r[0]) for r in rows)
 
 
 def _per_doc_texts(conn, case_id):
@@ -266,7 +288,7 @@ def _per_doc_texts(conn, case_id):
     for did, fname in docs:
         rows = conn.execute("SELECT text FROM chunks WHERE document_id=? "
                             "ORDER BY ord", (did,)).fetchall()
-        out.append((did, fname, "\n".join(r[0] for r in rows)))
+        out.append((did, fname, "\n".join(_dec(r[0]) for r in rows)))
     return out
 
 

@@ -127,6 +127,9 @@ table.pv th, table.pv td { border-bottom: 1px solid #e2e8f0; padding: 7px 8px;
   padding: 12px 20px; overflow-y: auto; }
 .cal-cell { background: #fff; border: 1px solid #dbe3ee; border-radius: 8px;
   min-height: 74px; padding: 6px; cursor: pointer; }
+.cal-weekday { text-align: center; font-weight: bold; color: #475569;
+  font-size: 12px; padding: 4px 0; }
+.cal-cell.blank { background: transparent; border: none; cursor: default; }
 .cal-item { display: block; font-size: 10px; background: #dbeafe; border-radius: 4px;
   padding: 1px 4px; margin-top: 2px; }
 .cal-item.confirmed { background: #dcfce7; }

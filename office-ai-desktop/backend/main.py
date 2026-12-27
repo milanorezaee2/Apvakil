@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import ai_tools
+import crypto_vault
 import license as license_mod
 import prevention
 
@@ -77,6 +78,9 @@ CREATE TABLE IF NOT EXISTS receivables(id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER, amount INTEGER, amount_text TEXT, currency TEXT,
   due_date TEXT, status TEXT DEFAULT 'unpaid', source_document_id INTEGER);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS chat_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER, role TEXT, text TEXT, mode TEXT, sources TEXT,
+  created_at TEXT);
 """
 
 
@@ -181,7 +185,7 @@ def ingest_document(c: sqlite3.Connection, case_id: int, filename: str,
         raise HTTPException(409, "این فایل قبلاً بارگذاری شده است (تکراری)")
     sections, no_text = extract_sections(filename, data)
     target = VAULT_DIR / f"{sha}{Path(filename).suffix.lower()}"
-    target.write_bytes(data)
+    target.write_bytes(crypto_vault.encrypt_bytes(DATA_DIR, data))
     cur = c.execute(
         "INSERT INTO documents(case_id,filename,sha256,chunk_count,"
         "pages_without_text,created_at) VALUES(?,?,?,?,?,?)",
@@ -193,7 +197,9 @@ def ingest_document(c: sqlite3.Connection, case_id: int, filename: str,
             order += 1
             total += 1
             c.execute("INSERT INTO chunks(document_id,page,ord,text) "
-                      "VALUES(?,?,?,?)", (doc_id, page, order, piece))
+                      "VALUES(?,?,?,?)",
+                      (doc_id, page, order,
+                       crypto_vault.encrypt_text(DATA_DIR, piece)))
     c.execute("UPDATE documents SET chunk_count=? WHERE id=?", (total, doc_id))
     touch_case(c, case_id)
     return {"id": doc_id, "filename": filename, "chunk_count": total,
@@ -215,6 +221,8 @@ class Retriever:
             sql += " WHERE d.case_id = ?"
             params = (case_id,)
         rows = [dict(r) for r in c.execute(sql, params)]
+        for r in rows:  # chunks are encrypted at rest
+            r["text"] = crypto_vault.decrypt_text(DATA_DIR, r["text"])
         if not rows:
             return []
         docs_tokens = [tokenize(r["text"]) for r in rows]
@@ -394,7 +402,11 @@ async def session_guard(request: Request, call_next):
 @app.get("/api/license/status")
 def license_status():
     with conn() as c:
-        return license_mod.status(c)
+        st = license_mod.status(c)
+    if license_mod.SECRET_IS_DEFAULT:
+        st["secret_warning"] = ("رمز محرمانه صدور کد هنوز مقدار پیش‌فرض است؛ "
+                                "پیش از فروش حتماً آن را تغییر دهید.")
+    return st
 
 
 class ActivateIn(BaseModel):
@@ -529,6 +541,117 @@ def create_sample(case_id: int | None = None):
         return seed_sample(c)
 
 
+def _save_chat(case_id: int | None, role: str, text: str,
+               mode: str = "", sources: list | None = None) -> None:
+    try:
+        with conn() as c:
+            c.execute(
+                "INSERT INTO chat_messages(case_id,role,text,mode,sources,"
+                "created_at) VALUES(?,?,?,?,?,?)",
+                (case_id, role, text, mode,
+                 json.dumps(sources or [], ensure_ascii=False),
+                 datetime.now().isoformat(timespec="seconds")))
+    except Exception:
+        pass  # history must never break answering
+
+
+@app.get("/api/cases/{case_id}/chat")
+def chat_history(case_id: int):
+    with conn() as c:
+        rows = c.execute(
+            "SELECT role,text,mode,sources,created_at FROM chat_messages "
+            "WHERE case_id=? ORDER BY id", (case_id,)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            src = json.loads(r[3] or "[]")
+        except Exception:
+            src = []
+        out.append({"role": r[0], "text": r[1], "mode": r[2],
+                    "sources": src, "created_at": r[4]})
+    return out
+
+
+@app.post("/api/chat/stream")
+def chat_stream(body: ChatIn):
+    """Server-sent events: {type:sources} then {type:delta}... {type:done}.
+    Streams Ollama tokens word-by-word; falls back to extractive text."""
+    from fastapi.responses import StreamingResponse
+
+    with conn() as c:
+        sources = retriever.search(c, body.query, body.case_id)
+        needs_ocr = False
+        if body.case_id:
+            needs_ocr = bool(c.execute(
+                "SELECT 1 FROM documents WHERE case_id=? AND "
+                "pages_without_text>0", (body.case_id,)).fetchone())
+    citations = [{"filename": s["filename"], "page": s["page"],
+                  "document_id": s["doc_id"], "score": s["score"],
+                  "text": s["text"][:300]} for s in sources]
+    _save_chat(body.case_id, "user", body.query)
+
+    def events():
+        yield "data: " + json.dumps(
+            {"type": "sources", "sources": citations,
+             "needs_ocr": needs_ocr}, ensure_ascii=False) + "\n\n"
+        answer_parts: list[str] = []
+        mode = "extractive"
+        status = ollama_status()
+        streamed = False
+        if sources and status["available"] and status["model_present"]:
+            context = "\n\n".join(
+                f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
+                for s in sources)
+            payload = json.dumps({
+                "model": OLLAMA_MODEL, "stream": True,
+                "messages": [
+                    {"role": "system", "content":
+                     "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر "
+                     "پاسخ بده. اگر پاسخ در منابع نیست، صریحاً بگو «در اسناد "
+                     "یافت نشد». نام فایل و شماره صفحه را ذکر کن. به فارسی "
+                     "پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
+                    {"role": "user",
+                     "content": f"منابع:\n{context}\n\nپرسش: {body.query}"}],
+                "options": {"num_ctx": NUM_CTX, "temperature": 0.7},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{OLLAMA_URL}/api/chat", data=payload,
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    for line in resp:
+                        try:
+                            obj = json.loads(line.decode("utf-8"))
+                        except Exception:
+                            continue
+                        delta = (obj.get("message") or {}).get("content", "")
+                        if delta:
+                            streamed = True
+                            mode = "llm"
+                            answer_parts.append(delta)
+                            yield "data: " + json.dumps(
+                                {"type": "delta", "text": delta},
+                                ensure_ascii=False) + "\n\n"
+                        if obj.get("done"):
+                            break
+            except Exception:
+                streamed = False
+        if not streamed:
+            text = extractive_answer(sources) if sources \
+                else "در اسناد یافت نشد."
+            answer_parts = [text]
+            yield "data: " + json.dumps(
+                {"type": "delta", "text": text}, ensure_ascii=False) + "\n\n"
+        full = "".join(answer_parts)
+        _save_chat(body.case_id, "bot", full, mode, citations)
+        yield "data: " + json.dumps(
+            {"type": "done", "mode": mode}, ensure_ascii=False) + "\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
 @app.post("/api/chat")
 def chat(body: ChatIn):
     with conn() as c:
@@ -543,6 +666,8 @@ def chat(body: ChatIn):
                 "SELECT 1 FROM documents WHERE case_id=? AND "
                 "pages_without_text>0", (body.case_id,)).fetchone())
     if not sources:
+        _save_chat(body.case_id, "user", body.query)
+        _save_chat(body.case_id, "bot", "در اسناد یافت نشد.", "none", [])
         return {"answer": "در اسناد یافت نشد.", "sources": [], "mode": "none",
                 "needs_ocr": needs_ocr}
     status = ollama_status()
@@ -553,6 +678,8 @@ def chat(body: ChatIn):
             mode = "llm"
     if not answer:
         answer = extractive_answer(sources)
+    _save_chat(body.case_id, "user", body.query)
+    _save_chat(body.case_id, "bot", answer, mode, citations)
     return {"answer": answer, "sources": citations, "mode": mode,
             "needs_ocr": needs_ocr}
 
@@ -753,7 +880,11 @@ def calendar(case_id: int, year: int, month: int):
         if len(parts) == 3 and int(parts[0]) == year and int(parts[1]) == month:
             days.setdefault(parts[2], []).append(
                 {"title": r[0], "status": r[2], "due": r[1]})
-    return {"year": year, "month": month, "days": days}
+    dim, offset = prevention.jalali_month_info(year, month)
+    return {"year": year, "month": month, "days": days,
+            "days_in_month": dim, "first_offset": offset,
+            "weekdays": ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه",
+                         "چهارشنبه", "پنجشنبه", "جمعه"]}
 
 
 # --------------------------------------------------------------------- OCR
@@ -779,7 +910,8 @@ def run_ocr(doc_id: int):
             return {"ok": False, "available": True,
                     "message": "OCR فقط برای PDF پشتیبانی می‌شود."}
         from pypdf import PdfReader
-        reader = PdfReader(str(vault_file))
+        reader = PdfReader(io.BytesIO(crypto_vault.decrypt_bytes(
+            DATA_DIR, vault_file.read_bytes())))
         added = 0
         max_ord = c.execute("SELECT COALESCE(MAX(ord),0) FROM chunks "
                             "WHERE document_id=?", (doc_id,)).fetchone()[0]
@@ -807,7 +939,9 @@ def run_ocr(doc_id: int):
                 if text:
                     max_ord += 1
                     c.execute("INSERT INTO chunks(document_id,page,ord,text) "
-                              "VALUES(?,?,?,?)", (doc_id, i, max_ord, text))
+                              "VALUES(?,?,?,?)",
+                              (doc_id, i, max_ord,
+                               crypto_vault.encrypt_text(DATA_DIR, text)))
                     added += 1
         c.execute("UPDATE documents SET pages_without_text=0 WHERE id=?",
                   (doc_id,))
@@ -949,6 +1083,9 @@ def make_backup() -> Path:
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         if DB_PATH.exists():
             z.write(DB_PATH, "app.db")
+        key_file = DATA_DIR / ".vaultkey"
+        if key_file.exists():
+            z.write(key_file, ".vaultkey")  # needed to decrypt the backup
         for f in VAULT_DIR.glob("*"):
             z.write(f, f"vault/{f.name}")
     backups = sorted(BACKUP_DIR.glob("backup-*.zip"))

@@ -70,7 +70,18 @@
     grid.innerHTML = '';
     if (!cid) return;
     const data = await api(`/api/cases/${cid}/calendar?year=${calYear}&month=${calMonth}`);
-    for (let d = 1; d <= 31; d++) {
+    (data.weekdays || []).forEach((w) => {
+      const h = document.createElement('div');
+      h.className = 'cal-weekday';
+      h.textContent = w;
+      grid.appendChild(h);
+    });
+    for (let b = 0; b < (data.first_offset || 0); b++) {
+      const blank = document.createElement('div');
+      blank.className = 'cal-cell blank';
+      grid.appendChild(blank);
+    }
+    for (let d = 1; d <= (data.days_in_month || 31); d++) {
       const cell = document.createElement('div');
       cell.className = 'cal-cell';
       const items = data.days[String(d).padStart(2, '0')] || [];
