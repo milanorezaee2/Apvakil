@@ -1,6 +1,10 @@
 # One-command full Windows build. Run from the project root:
 #   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 $ErrorActionPreference = "Stop"
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")
+if (-not $isAdmin) {
+  Write-Host "WARNING: not running as Administrator. The installer step may fail with 'Cannot create symbolic link'. If it does, reopen PowerShell with 'Run as administrator' and run this script again." -ForegroundColor Yellow
+}
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
@@ -30,8 +34,12 @@ npm install
 Write-Host "==> Building NSIS installer" -ForegroundColor Cyan
 npm run dist:win
 
-Write-Host "==> Done: release\OfficeAssistant Setup *.exe" -ForegroundColor Green
-$setup = Get-ChildItem release\*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$setup = Get-ChildItem release\*.exe -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $setup) {
+  Write-Host "BUILD FAILED: no installer was produced in release\. If you saw 'Cannot create symbolic link' above, reopen PowerShell with 'Run as administrator' and run this script again." -ForegroundColor Red
+  exit 1
+}
+Write-Host "==> Done: $($setup.FullName)" -ForegroundColor Green
 if ($setup) {
   $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash
   Write-Host "SHA256: $hash" -ForegroundColor Cyan
