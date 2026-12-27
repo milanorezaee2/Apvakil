@@ -212,7 +212,8 @@
   }
 
   function switchView(view) {
-    ['chat', 'prevention', 'calendar', 'tools'].forEach((v) => {
+    document.body.dataset.view = view;
+    ['home', 'chat', 'prevention', 'calendar', 'tools'].forEach((v) => {
       const el = document.getElementById(`view-${v}`);
       if (el) el.classList.toggle('hidden', v !== view);
       const nav = document.getElementById(`nav-${v}`);

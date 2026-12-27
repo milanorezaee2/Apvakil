@@ -130,9 +130,16 @@
   async function loadDocuments() {
     const list = $('documents-list');
     list.innerHTML = '';
-    if (!currentCaseId) { $('status-docs').textContent = 'تعداد اسناد: ۰'; return; }
+    if (!currentCaseId) {
+      $('status-docs').textContent = 'تعداد اسناد: ۰';
+      const hd0 = $('home-docs-count');
+      if (hd0) hd0.textContent = '۰';
+      return;
+    }
     const docs = await api(`/api/cases/${currentCaseId}/documents`);
     $('status-docs').textContent = `تعداد اسناد: ${fa(docs.length)}`;
+    const hd = $('home-docs-count');
+    if (hd) hd.textContent = fa(docs.length);
     $('chat-context-bar').textContent = `گفت‌وگو محدود به اسناد همین پرونده است (${fa(docs.length)} سند).`;
     for (const d of docs) {
       const li = document.createElement('li');
