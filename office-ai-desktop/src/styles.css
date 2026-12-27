@@ -122,6 +122,20 @@ table.pv th, table.pv td { border-bottom: 1px solid #e2e8f0; padding: 7px 8px;
 .statusbar-spacer { flex: 1; }
 #status-service.ok { color: #4ade80; } #status-service.bad { color: #f87171; }
 
+.cal-head { display: flex; align-items: center; gap: 12px; padding: 14px 20px 4px; }
+#calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px;
+  padding: 12px 20px; overflow-y: auto; }
+.cal-cell { background: #fff; border: 1px solid #dbe3ee; border-radius: 8px;
+  min-height: 74px; padding: 6px; cursor: pointer; }
+.cal-item { display: block; font-size: 10px; background: #dbeafe; border-radius: 4px;
+  padding: 1px 4px; margin-top: 2px; }
+.cal-item.confirmed { background: #dcfce7; }
+#tool-output { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;
+  padding: 12px; white-space: pre-wrap; min-height: 60px; }
+.tool-row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; align-items: center; }
+#auth-overlay { position: fixed; inset: 0; background: rgba(11, 18, 32, .94);
+  display: flex; align-items: center; justify-content: center; z-index: 110; }
+
 #license-overlay { position: fixed; inset: 0; background: rgba(11, 18, 32, .92);
   display: flex; align-items: center; justify-content: center; z-index: 100; }
 .license-box { background: #fff; border-radius: 16px; padding: 28px; width: 440px;

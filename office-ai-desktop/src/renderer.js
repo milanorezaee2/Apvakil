@@ -25,6 +25,11 @@
     return data;
   }
 
+  // hooks for tools.js (calendar/tools/auth live there)
+  window._api = (...args) => api(...args);
+  window._toast = (...args) => toast(...args);
+  window._currentCaseId = () => currentCaseId;
+
   function toast(text) {
     const el = $('toast');
     el.textContent = text;

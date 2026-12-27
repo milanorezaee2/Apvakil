@@ -158,7 +158,19 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
+  // Optional auto-update: only when the seller configures an update feed.
+  // Fully offline otherwise; a failed check never blocks the app.
+  function setupAutoUpdate() {
+    if (!app.isPackaged || !process.env.UPDATE_FEED_URL) return;
+    try {
+      const { autoUpdater } = require('electron-updater');
+      autoUpdater.setFeedURL({ provider: 'generic', url: process.env.UPDATE_FEED_URL });
+      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+    } catch (e) { /* updater is optional */ }
+  }
+
   app.whenReady().then(async () => {
+    setupAutoUpdate();
     try {
       await startBackend();
       backendStatus = 'starting';

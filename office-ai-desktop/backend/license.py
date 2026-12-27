@@ -134,6 +134,20 @@ def status(conn: sqlite3.Connection) -> dict:
             "trial_days_left": 0}
 
 
+PRO_FEATURES = {"ai_tools", "ocr", "reports"}
+
+
+def has_feature(conn: sqlite3.Connection, feature: str) -> bool:
+    """Plan gating: trial unlocks everything (sales demo); a 'pro' license
+    unlocks pro features; a 'standard' license covers chat + prevention."""
+    st = status(conn)
+    if not st["active"]:
+        return False
+    if st["state"] == "trial":
+        return True
+    return st.get("plan") == "pro" or feature not in PRO_FEATURES
+
+
 def activate(conn: sqlite3.Connection, key: str) -> dict:
     payload = verify_key(key, machine_code())
     if not payload:
