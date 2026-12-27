@@ -1,0 +1,27 @@
+# One-command full Windows build. Run from the project root:
+#   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $PSScriptRoot
+Set-Location $Root
+
+Write-Host "==> Installing Python dependencies + PyInstaller" -ForegroundColor Cyan
+python -m pip install -r backend\requirements.txt pyinstaller
+
+Write-Host "==> Building backend (PyInstaller --onefile)" -ForegroundColor Cyan
+pyinstaller --noconfirm --onefile --name office-backend `
+  --collect-all uvicorn `
+  --hidden-import pypdf --hidden-import docx --hidden-import openpyxl `
+  --hidden-import jdatetime `
+  backend\main.py
+
+Write-Host "==> Normalizing backend output into backend-dist\office-backend" -ForegroundColor Cyan
+New-Item -ItemType Directory -Force backend-dist\office-backend | Out-Null
+Copy-Item -Force dist\office-backend.exe backend-dist\office-backend\office-backend.exe
+
+Write-Host "==> Installing Node dependencies" -ForegroundColor Cyan
+npm install
+
+Write-Host "==> Building NSIS installer" -ForegroundColor Cyan
+npm run dist:win
+
+Write-Host "==> Done: release\OfficeAssistant Setup *.exe" -ForegroundColor Green

@@ -1,0 +1,311 @@
+// Renderer: chat + cases + documents UI logic. No business logic here —
+// every rule (retrieval, prevention, scoring) runs in the Python backend.
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const fa = window.PreventionView.faNum;
+  let session = { baseUrl: '', token: '' };
+  let currentCaseId = null;
+  let currentView = 'chat';
+
+  async function initSession() {
+    if (window.assistantAPI) {
+      try { session = await window.assistantAPI.getSessionInfo(); } catch (e) { /* web preview */ }
+    }
+  }
+
+  async function api(path, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (session.token) headers['X-Session-Token'] = session.token;
+    if (options.body && typeof options.body === 'string') {
+      headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(`${session.baseUrl}${path}`, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `خطای ${res.status}`);
+    return data;
+  }
+
+  function toast(text) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.remove('hidden');
+    setTimeout(() => el.classList.add('hidden'), 3500);
+  }
+
+  // ---------------------------------------------------------- window chrome
+  function bindWindowControls() {
+    if (!window.assistantAPI) return;
+    $('btn-min').onclick = () => window.assistantAPI.minimize();
+    $('btn-max').onclick = () => window.assistantAPI.toggleMaximize();
+    $('btn-close').onclick = () => window.assistantAPI.close();
+  }
+
+  // ---------------------------------------------------------------- status
+  async function refreshHealth() {
+    try {
+      const h = await api('/api/health');
+      const ok = h.status === 'ok';
+      $('status-service').textContent = `سرویس محلی: ${ok ? 'متصل و سالم' : 'نامشخص'}`;
+      $('status-service').className = ok ? 'ok' : 'bad';
+      const o = h.ollama || {};
+      $('model-status').textContent = o.available && o.model_present
+        ? '✅ مدل محلی فعال است'
+        : o.available ? '⚠️ Ollama فعال است اما مدل نصب نیست — حالت استخراجی'
+        : 'حالت استخراجی فعال است (Ollama در دسترس نیست) — پاسخ‌ها از متن اسناد استخراج می‌شوند.';
+    } catch (e) {
+      $('status-service').textContent = 'سرویس محلی: قطع';
+      $('status-service').className = 'bad';
+    }
+  }
+
+  // ----------------------------------------------------------------- cases
+  async function loadCases() {
+    const cases = await api('/api/cases');
+    const list = $('cases-list');
+    list.innerHTML = '';
+    const select = $('toolbar-case');
+    select.innerHTML = '<option value="">انتخاب پرونده…</option>';
+    for (const c of cases) {
+      const li = document.createElement('li');
+      if (c.id === currentCaseId) li.className = 'selected';
+      li.innerHTML = `<span>${c.title}<br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند</span></span>`;
+      const del = document.createElement('button');
+      del.className = 'del'; del.textContent = '🗑';
+      del.title = 'حذف پرونده';
+      del.onclick = async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`پرونده «${c.title}» و همه اسنادش حذف شود؟`)) return;
+        await api(`/api/cases/${c.id}`, { method: 'DELETE' });
+        if (currentCaseId === c.id) selectCase(null);
+        loadCases();
+      };
+      li.appendChild(del);
+      li.onclick = () => selectCase(c.id);
+      list.appendChild(li);
+      const opt = document.createElement('option');
+      opt.value = c.id; opt.textContent = c.title;
+      if (c.id === currentCaseId) opt.selected = true;
+      select.appendChild(opt);
+    }
+  }
+
+  async function selectCase(id) {
+    currentCaseId = id;
+    $('status-case').textContent = id
+      ? `پرونده انتخاب‌شده: ${$('toolbar-case').selectedOptions[0]?.textContent || id}`
+      : 'پرونده انتخاب‌شده: —';
+    await loadCases();
+    await loadDocuments();
+    if (id) await refreshPreventionBadge();
+    else $('alert-badge').classList.add('hidden');
+    if (currentView === 'prevention') await showPrevention();
+  }
+
+  async function createCase() {
+    const title = $('new-case-title').value.trim();
+    if (!title) return toast('عنوان پرونده را وارد کنید.');
+    const c = await api('/api/cases', {
+      method: 'POST',
+      body: JSON.stringify({ title, client: $('new-case-client').value.trim() }),
+    });
+    $('new-case-title').value = ''; $('new-case-client').value = '';
+    await selectCase(c.id);
+    toast('پرونده ساخته شد.');
+  }
+
+  async function createSample() {
+    const r = await api('/api/cases/0/sample', { method: 'POST' });
+    await selectCase(r.case_id);
+    toast('پرونده نمونه با دو سند ساخته شد و موتور پیشگیری اجرا شد. حالا بپرسید: «مهلت پرداخت قرارداد نمونه کی است؟»');
+    addMessage('bot', 'پرونده نمونه آماده است. می‌توانید بپرسید: «مهلت پرداخت قرارداد نمونه کی است؟» یا «مبلغ کل قرارداد چقدر است؟» و در نمای «موتور پیشگیری» مهلت‌های استخراج‌شده را تأیید کنید.');
+  }
+
+  // ------------------------------------------------------------- documents
+  async function loadDocuments() {
+    const list = $('documents-list');
+    list.innerHTML = '';
+    if (!currentCaseId) { $('status-docs').textContent = 'تعداد اسناد: ۰'; return; }
+    const docs = await api(`/api/cases/${currentCaseId}/documents`);
+    $('status-docs').textContent = `تعداد اسناد: ${fa(docs.length)}`;
+    $('chat-context-bar').textContent = `گفت‌وگو محدود به اسناد همین پرونده است (${fa(docs.length)} سند).`;
+    for (const d of docs) {
+      const li = document.createElement('li');
+      li.innerHTML = `<span>${d.filename}<br><span class="doc-meta">${fa(d.chunk_count)} بخش — صفحات: ${fa(d.pages_without_text)} بدون متن</span>
+        ${d.pages_without_text > 0 ? '<br><span class="ocr-flag">⚠️ صفحه اسکن‌شده: نیازمند OCR است (متن قابل استخراج نیست)</span>' : ''}</span>`;
+      const del = document.createElement('button');
+      del.className = 'del'; del.textContent = '🗑';
+      del.onclick = async (ev) => {
+        ev.stopPropagation();
+        await api(`/api/documents/${d.id}`, { method: 'DELETE' });
+        loadDocuments(); refreshPreventionBadge();
+      };
+      li.appendChild(del);
+      list.appendChild(li);
+    }
+  }
+
+  async function uploadFile(file) {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const r = await api(`/api/cases/${currentCaseId}/documents`,
+        { method: 'POST', body: form });
+      if (r.needs_ocr) toast('سند بارگذاری شد؛ برخی صفحات اسکن‌شده‌اند و نیازمند OCR هستند.');
+      else toast(`سند «${r.filename}» نمایه شد و استخراج پیشگیری انجام شد.`);
+      await loadDocuments();
+      await refreshPreventionBadge();
+    } catch (e) {
+      toast(e.message); // duplicate hash (409) and unsupported type land here
+    }
+  }
+
+  function bindUpload() {
+    const zone = $('drop-zone');
+    zone.onclick = () => $('file-input').click();
+    $('file-input').onchange = (e) => {
+      if (e.target.files[0]) uploadFile(e.target.files[0]);
+      e.target.value = '';
+    };
+    zone.ondragover = (e) => { e.preventDefault(); zone.classList.add('drag'); };
+    zone.ondragleave = () => zone.classList.remove('drag');
+    zone.ondrop = (e) => {
+      e.preventDefault(); zone.classList.remove('drag');
+      if (e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]);
+    };
+  }
+
+  // ------------------------------------------------------------------ chat
+  function addMessage(role, text, extra) {
+    const div = document.createElement('div');
+    div.className = `msg ${role}${extra && extra.mode === 'extractive' ? ' extract' : ''}`;
+    div.textContent = text;
+    if (extra) {
+      const wrap = document.createElement('div');
+      wrap.className = 'sources';
+      if (extra.mode) {
+        const m = document.createElement('span');
+        m.className = 'chip mode';
+        m.textContent = extra.mode === 'llm' ? 'پاسخ مدل محلی' : 'حالت استخراجی (بدون مدل)';
+        wrap.appendChild(m);
+      }
+      (extra.sources || []).forEach((s) => {
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.textContent = `📄 ${s.filename}، صفحه ${fa(s.page)}`;
+        chip.title = s.text || '';
+        wrap.appendChild(chip);
+      });
+      if (extra.needs_ocr) {
+        const w = document.createElement('span');
+        w.className = 'chip warn';
+        w.textContent = '⚠️ برخی صفحات اسکن‌شده‌اند و نیازمند OCR هستند؛ پاسخ ممکن است ناقص باشد.';
+        wrap.appendChild(w);
+      }
+      div.appendChild(wrap);
+    }
+    $('chat-messages').appendChild(div);
+    $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+    return div;
+  }
+
+  async function sendChat(ev) {
+    ev.preventDefault();
+    const q = $('chat-input').value.trim();
+    if (!q) return;
+    $('chat-input').value = '';
+    addMessage('user', q);
+    const pending = addMessage('bot', 'در حال جست‌وجو در اسناد…');
+    try {
+      const r = await api('/api/chat', {
+        method: 'POST',
+        body: JSON.stringify({ query: q, case_id: currentCaseId }),
+      });
+      pending.remove();
+      addMessage('bot', r.answer, r);
+    } catch (e) {
+      pending.remove();
+      addMessage('bot', `خطا: ${e.message}`);
+    }
+  }
+
+  // ------------------------------------------------------------- prevention
+  async function refreshPreventionBadge() {
+    if (!currentCaseId) return;
+    try {
+      const dash = await api(`/api/cases/${currentCaseId}/prevention`);
+      const n = dash.counters.candidate_deadlines + dash.counters.overdue_deadlines
+        + dash.counters.overdue_tasks + dash.counters.overdue_receivables;
+      const badge = $('alert-badge');
+      badge.textContent = fa(n);
+      badge.classList.toggle('hidden', n === 0);
+      return dash;
+    } catch (e) { /* badge is best-effort */ }
+  }
+
+  async function showPrevention() {
+    const root = $('prevention-root');
+    if (!currentCaseId) {
+      root.innerHTML = '<p class="muted">ابتدا یک پرونده انتخاب کنید.</p>';
+      return;
+    }
+    const dash = await api(`/api/cases/${currentCaseId}/prevention`);
+    window.PreventionView.render(root, dash, { onAction });
+    refreshPreventionBadge();
+  }
+
+  async function onAction(act, id, assignee) {
+    const paths = {
+      confirm: () => api(`/api/deadlines/${id}/confirm`, {
+        method: 'POST', body: JSON.stringify({ assignee: assignee || null }) }),
+      reject: () => api(`/api/deadlines/${id}/reject`, { method: 'POST' }),
+      'task-done': () => api(`/api/tasks/${id}/done`, { method: 'POST' }),
+      'recv-paid': () => api(`/api/receivables/${id}/paid`, { method: 'POST' }),
+      're-extract': () => api(`/api/cases/${currentCaseId}/prevention/extract`, { method: 'POST' }),
+    };
+    try {
+      const r = await paths[act]();
+      if (act === 'confirm') toast(assignee ? 'مهلت تأیید و وظیفه برای مسئول ساخته شد.' : 'مهلت تأیید شد.');
+      if (r && r.dashboard) {
+        window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+        refreshPreventionBadge();
+      } else await showPrevention();
+    } catch (e) { toast(e.message); }
+  }
+
+  function switchView(view) {
+    currentView = view;
+    $('view-chat').classList.toggle('hidden', view !== 'chat');
+    $('view-prevention').classList.toggle('hidden', view !== 'prevention');
+    $('nav-chat').classList.toggle('active', view === 'chat');
+    $('nav-prevention').classList.toggle('active', view === 'prevention');
+    if (view === 'prevention') showPrevention();
+  }
+
+  // -------------------------------------------------------------------- boot
+  document.addEventListener('DOMContentLoaded', async () => {
+    bindWindowControls();
+    bindUpload();
+    $('btn-new-case').onclick = createCase;
+    $('btn-create-sample').onclick = createSample;
+    $('toolbar-case').onchange = (e) =>
+      selectCase(e.target.value ? Number(e.target.value) : null);
+    $('global-search').oninput = (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      document.querySelectorAll('#cases-list li, #documents-list li').forEach((li) => {
+        li.style.display = !q || li.textContent.toLowerCase().includes(q) ? '' : 'none';
+      });
+    };
+    $('chat-form').addEventListener('submit', sendChat);
+    $('nav-chat').onclick = () => switchView('chat');
+    $('nav-prevention').onclick = () => switchView('prevention');
+    if (window.assistantAPI && window.assistantAPI.onBackendStatus) {
+      window.assistantAPI.onBackendStatus(() => refreshHealth());
+    }
+    await initSession();
+    await refreshHealth();
+    await loadCases();
+    addMessage('bot', 'سلام! من دستیار آفلاین اسناد دفتر شما هستم. یک پرونده بسازید یا «ایجاد پرونده نمونه» را بزنید، اسناد را بارگذاری کنید و پرسش خود را بپرسید. پاسخ‌ها فقط از اسناد خودتان و همراه با نام فایل و شماره صفحه داده می‌شوند.');
+    setInterval(refreshHealth, 30000);
+  });
+})();

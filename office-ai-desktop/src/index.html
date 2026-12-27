@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>دستیار هوشمند اسناد</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <!-- Custom frameless title bar: icon+title on the right, window buttons on the left -->
+  <header id="titlebar">
+    <div class="titlebar-brand">
+      <img src="/static/assets/icon.svg" alt="" class="app-icon">
+      <span>دستیار هوشمند اسناد</span>
+      <span class="titlebar-badge">کاملاً آفلاین</span>
+    </div>
+    <div class="window-controls">
+      <button id="btn-min" title="کوچک‌کردن">─</button>
+      <button id="btn-max" title="بزرگ‌کردن">▢</button>
+      <button id="btn-close" title="بستن" class="close">✕</button>
+    </div>
+  </header>
+
+  <nav id="menubar">
+    <button data-menu="file">پرونده</button>
+    <button data-menu="docs">اسناد</button>
+    <button data-menu="tools">ابزارها</button>
+    <button data-menu="help">راهنما</button>
+    <span class="menubar-spacer"></span>
+    <span id="menubar-hint">اسناد شما هرگز از این رایانه خارج نمی‌شوند.</span>
+  </nav>
+
+  <div id="toolbar">
+    <input id="global-search" type="search" placeholder="جست‌وجو در پرونده‌ها و اسناد…">
+    <select id="toolbar-case"></select>
+    <button id="btn-create-sample" class="primary">ایجاد پرونده نمونه</button>
+  </div>
+
+  <div id="layout">
+    <aside id="sidebar">
+      <section class="card" id="model-card">
+        <h3>وضعیت مدل هوش مصنوعی</h3>
+        <p id="model-status">در حال بررسی…</p>
+        <p class="muted" id="model-name">qwen3:4b-instruct-2507-q4_K_M</p>
+        <p class="muted" id="model-fallback">بدون مدل هم پاسخ استخراجی از متن اسناد داده می‌شود.</p>
+      </section>
+
+      <nav id="view-nav">
+        <button id="nav-chat" class="nav-btn active">💬 گفت‌وگو</button>
+        <button id="nav-prevention" class="nav-btn">🛡️ موتور پیشگیری <span id="alert-badge" class="badge hidden">۰</span></button>
+      </nav>
+
+      <section class="card">
+        <h3>پرونده جدید</h3>
+        <input id="new-case-title" placeholder="عنوان پرونده (مثلاً قرارداد آقای رضایی)">
+        <input id="new-case-client" placeholder="نام موکل / مشتری">
+        <button id="btn-new-case" class="primary block">＋ ساخت پرونده</button>
+      </section>
+
+      <section class="card grow">
+        <h3>پرونده‌ها</h3>
+        <ul id="cases-list" class="list"></ul>
+      </section>
+
+      <section class="card grow">
+        <h3>اسناد پرونده</h3>
+        <div id="drop-zone">فایل را اینجا رها کنید یا کلیک کنید<br>
+          <small>PDF, DOCX, XLSX, TXT</small></div>
+        <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" hidden>
+        <ul id="documents-list" class="list"></ul>
+      </section>
+    </aside>
+
+    <main id="main">
+      <!-- Chat view -->
+      <section id="view-chat" class="view">
+        <div id="chat-messages"></div>
+        <div id="chat-context-bar" class="muted">پرونده‌ای انتخاب نشده است.</div>
+        <form id="chat-form">
+          <input id="chat-input" placeholder="پرسش خود را از اسناد بپرسید… مثلاً: مهلت پرداخت قرارداد آقای رضایی کی است؟" autocomplete="off">
+          <button type="submit" class="primary">پرسیدن</button>
+        </form>
+      </section>
+
+      <!-- Prevention view -->
+      <section id="view-prevention" class="view hidden">
+        <div id="prevention-root"></div>
+      </section>
+    </main>
+  </div>
+
+  <footer id="statusbar">
+    <span id="status-service">سرویس محلی: …</span>
+    <span id="status-case">پرونده انتخاب‌شده: —</span>
+    <span id="status-docs">تعداد اسناد: ۰</span>
+    <span class="statusbar-spacer"></span>
+    <span>داده‌ها: %LOCALAPPDATA%\OfficeAssistant\data</span>
+  </footer>
+
+  <div id="toast" class="hidden"></div>
+  <script src="/static/prevention.js"></script>
+  <script src="/static/renderer.js"></script>
+</body>
+</html>

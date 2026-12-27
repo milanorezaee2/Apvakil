@@ -1,0 +1,8 @@
+node_modules/
+release/
+dist/
+build/
+backend-dist/*
+!backend-dist/.gitkeep
+__pycache__/
+*.db

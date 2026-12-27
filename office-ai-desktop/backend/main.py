@@ -1,0 +1,630 @@
+"""Office AI Assistant — local FastAPI backend (sidecar).
+
+Modular monolith: routes only validate input and call services below.
+No business logic lives in route handlers. Fully offline at runtime;
+logs never contain document text or user questions.
+Env: HOST, PORT, STATIC_DIR, ASSISTANT_DATA_DIR, ASSISTANT_SESSION_TOKEN,
+     OLLAMA_URL, OLLAMA_MODEL.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import sqlite3
+import threading
+import urllib.request
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import prevention
+
+APP_VERSION = "1.0.0"
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
+SESSION_TOKEN = os.environ.get("ASSISTANT_SESSION_TOKEN", "")
+
+
+def default_data_dir() -> Path:
+    env = os.environ.get("ASSISTANT_DATA_DIR")
+    if env:
+        return Path(env)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        return Path(local) / "OfficeAssistant" / "data"
+    return Path.home() / ".local" / "share" / "OfficeAssistant" / "data"
+
+
+DATA_DIR = default_data_dir()
+DB_PATH = DATA_DIR / "app.db"
+VAULT_DIR = DATA_DIR / "vault"
+STATIC_DIR = Path(os.environ.get(
+    "STATIC_DIR", Path(__file__).resolve().parent.parent / "src"))
+
+_lock = threading.Lock()
+
+# ------------------------------------------------------------ persistence
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cases(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL, client TEXT DEFAULT '', created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER NOT NULL, filename TEXT, sha256 TEXT UNIQUE,
+  chunk_count INTEGER DEFAULT 0, pages_without_text INTEGER DEFAULT 0,
+  created_at TEXT);
+CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL, page INTEGER, ord INTEGER, text TEXT);
+CREATE TABLE IF NOT EXISTS deadlines(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER, title TEXT, due_date TEXT, due_jalali TEXT, status TEXT,
+  assignee TEXT, source_document_id INTEGER, created_at TEXT);
+CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER, deadline_id INTEGER, title TEXT, assignee TEXT,
+  due_date TEXT, status TEXT DEFAULT 'open', created_at TEXT);
+CREATE TABLE IF NOT EXISTS receivables(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER, amount INTEGER, amount_text TEXT, currency TEXT,
+  due_date TEXT, status TEXT DEFAULT 'unpaid', source_document_id INTEGER);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def conn() -> sqlite3.Connection:
+    c = sqlite3.connect(DB_PATH)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def init_storage() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    VAULT_DIR.mkdir(parents=True, exist_ok=True)
+    with conn() as c:
+        c.executescript(SCHEMA)
+
+
+def touch_case(c: sqlite3.Connection, case_id: int) -> None:
+    c.execute("UPDATE cases SET updated_at=? WHERE id=?",
+              (datetime.now().isoformat(timespec="seconds"), case_id))
+
+
+# -------------------------------------------------- text normalization
+_DIACRITICS = re.compile(r"[ً-ٰٟـ]")  # harakat + tatweel
+_CHAR_MAP = str.maketrans({"ي": "ی", "ك": "ک", "ة": "ه", "ؤ": "و",
+                           "إ": "ا", "أ": "ا", "ٱ": "ا", "‌": " "})
+_AR_INDIC = str.maketrans("٠١٢٣٤٥٦٧٨٩", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def normalize_text(text: str) -> str:
+    text = text.translate(_CHAR_MAP).translate(_AR_INDIC)
+    text = _DIACRITICS.sub("", text)
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+def tokenize(text: str) -> list[str]:
+    latin = prevention.digits_to_latin(normalize_text(text)).lower()
+    return re.findall(r"[a-z0-9]+|[^\W\d_]{2,}", latin, flags=re.UNICODE)
+
+
+# --------------------------------------------------------- document IO
+def extract_sections(filename: str, data: bytes) -> tuple[list[tuple[int, str]], int]:
+    """Return ([(page, text)], pages_without_text)."""
+    ext = Path(filename).suffix.lower()
+    sections: list[tuple[int, str]] = []
+    no_text = 0
+    if ext == ".pdf":
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(data))
+        for i, page in enumerate(reader.pages, start=1):
+            text = normalize_text(page.extract_text() or "")
+            if not text:
+                no_text += 1
+            sections.append((i, text))
+    elif ext == ".docx":
+        import docx
+        doc = docx.Document(io.BytesIO(data))
+        paras = [normalize_text(p.text) for p in doc.paragraphs if p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                paras.append(normalize_text(
+                    " | ".join(cell.text for cell in row.cells)))
+        sections = [(i + 1, p) for i, p in enumerate(paras) if p]
+        if not sections:
+            no_text = 1
+    elif ext == ".xlsx":
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        for idx, ws in enumerate(wb.worksheets, start=1):
+            rows = []
+            for row in ws.iter_rows(values_only=True):
+                cells = [str(c) for c in row if c is not None]
+                if cells:
+                    rows.append(" | ".join(cells))
+            sections.append((idx, normalize_text("\n".join(rows))))
+        if not any(t for _p, t in sections):
+            no_text = 1
+    elif ext == ".txt":
+        text = normalize_text(data.decode("utf-8", errors="replace"))
+        sections = [(1, text)] if text else []
+        no_text = 0 if text else 1
+    else:
+        raise ValueError("unsupported file type")
+    return sections, no_text
+
+
+def chunk_text(text: str, size: int = 550, overlap: int = 80) -> list[str]:
+    chunks, start = [], 0
+    text = text.strip()
+    while start < len(text):
+        chunks.append(text[start:start + size])
+        if start + size >= len(text):
+            break
+        start += size - overlap
+    return [c for c in chunks if c.strip()]
+
+
+def ingest_document(c: sqlite3.Connection, case_id: int, filename: str,
+                    data: bytes) -> dict:
+    """Hash-dedup, store in vault, extract, chunk, index. Returns doc dict."""
+    sha = hashlib.sha256(data).hexdigest()
+    if c.execute("SELECT id FROM documents WHERE sha256=?", (sha,)).fetchone():
+        raise HTTPException(409, "این فایل قبلاً بارگذاری شده است (تکراری)")
+    sections, no_text = extract_sections(filename, data)
+    target = VAULT_DIR / f"{sha}{Path(filename).suffix.lower()}"
+    target.write_bytes(data)
+    cur = c.execute(
+        "INSERT INTO documents(case_id,filename,sha256,chunk_count,"
+        "pages_without_text,created_at) VALUES(?,?,?,?,?,?)",
+        (case_id, filename, sha, 0, no_text,
+         datetime.now().isoformat(timespec="seconds")))
+    doc_id, order, total = cur.lastrowid, 0, 0
+    for page, text in sections:
+        for piece in chunk_text(text):
+            order += 1
+            total += 1
+            c.execute("INSERT INTO chunks(document_id,page,ord,text) "
+                      "VALUES(?,?,?,?)", (doc_id, page, order, piece))
+    c.execute("UPDATE documents SET chunk_count=? WHERE id=?", (total, doc_id))
+    touch_case(c, case_id)
+    return {"id": doc_id, "filename": filename, "chunk_count": total,
+            "pages_without_text": no_text,
+            "needs_ocr": no_text > 0}
+
+
+# ------------------------------------------------------------- retrieval
+class Retriever:
+    """TF-IDF cosine over chunks with a numeric/date boost (interface kept
+    swappable for a future embedding-based implementation)."""
+
+    def search(self, c: sqlite3.Connection, query: str, case_id: int | None,
+               top_k: int = 6) -> list[dict]:
+        sql = ("SELECT ch.id, ch.text, ch.page, d.id AS doc_id, d.filename "
+               "FROM chunks ch JOIN documents d ON d.id = ch.document_id")
+        params: tuple = ()
+        if case_id:
+            sql += " WHERE d.case_id = ?"
+            params = (case_id,)
+        rows = [dict(r) for r in c.execute(sql, params)]
+        if not rows:
+            return []
+        docs_tokens = [tokenize(r["text"]) for r in rows]
+        n = len(rows)
+        df: Counter = Counter()
+        for toks in docs_tokens:
+            df.update(set(toks))
+        idf = {t: math.log((n + 1) / (cnt + 1)) + 1.0 for t, cnt in df.items()}
+
+        def vec(toks: list[str]) -> dict[str, float]:
+            tf = Counter(toks)
+            return {t: (cnt / max(len(toks), 1)) * idf.get(t, 1.0)
+                    for t, cnt in tf.items()}
+
+        qvec = vec(tokenize(query))
+        qnorm = math.sqrt(sum(v * v for v in qvec.values())) or 1.0
+        q_numbers = set(re.findall(r"\d+", prevention.digits_to_latin(query)))
+        results = []
+        for row, toks in zip(rows, docs_tokens):
+            dvec = vec(toks)
+            dnorm = math.sqrt(sum(v * v for v in dvec.values())) or 1.0
+            score = sum(qvec.get(t, 0.0) * v for t, v in dvec.items()) \
+                / (qnorm * dnorm)
+            if q_numbers:  # numeric boost for amounts/dates questions
+                text_latin = prevention.digits_to_latin(row["text"])
+                hits = sum(1 for num in q_numbers if num in text_latin)
+                score *= 1.0 + 0.35 * hits
+                if re.search(r"(ریال|تومان)", row["text"]) and \
+                        any(w in query for w in ("مبلغ", "چقدر", "هزینه")):
+                    score *= 1.25
+                if re.search(r"\d{4}", text_latin) and \
+                        any(w in query for w in ("مهلت", "کی", "تاریخ", "موعد")):
+                    score *= 1.2
+            if score > 0:
+                results.append({**row, "score": round(score, 4)})
+        results.sort(key=lambda r: -r["score"])
+        return results[:top_k]
+
+
+retriever = Retriever()
+
+# ------------------------------------------------------------------ LLM
+def ollama_status() -> dict:
+    try:
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/tags")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            tags = json.loads(resp.read().decode("utf-8"))
+        names = [m.get("name", "") for m in tags.get("models", [])]
+        return {"available": True, "model": OLLAMA_MODEL,
+                "model_present": OLLAMA_MODEL in names, "models": names}
+    except Exception:
+        return {"available": False, "model": OLLAMA_MODEL,
+                "model_present": False, "models": []}
+
+
+def llm_answer(query: str, sources: list[dict]) -> str | None:
+    context = "\n\n".join(
+        f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
+        for s in sources)
+    messages = [
+        {"role": "system", "content":
+         "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر پاسخ بده. "
+         "اگر پاسخ در منابع نیست، صریحاً بگو «در اسناد یافت نشد». نام فایل و "
+         "شماره صفحه را ذکر کن. به فارسی پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
+        {"role": "user", "content": f"منابع:\n{context}\n\nپرسش: {query}"},
+    ]
+    payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
+                          "stream": False,
+                          "options": {"num_ctx": 8192, "temperature": 0.7}}
+                         ).encode("utf-8")
+    req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return (data.get("message") or {}).get("content") or None
+    except Exception:
+        return None
+
+
+def extractive_answer(sources: list[dict]) -> str:
+    if not sources:
+        return "در اسناد یافت نشد."
+    top = sources[0]
+    return ("بر اساس نزدیک‌ترین بخش سند (حالت استخراجی — مدل زبانی در دسترس "
+            f"نیست):\n{top['text']}")
+
+
+# ------------------------------------------------------------ sample seed
+SAMPLE_CONTRACT = """قرارداد ارائه خدمات پشتیبانی و آموزش نرم‌افزار
+
+طرفین قرارداد: این قرارداد میان شرکت آریا داده‌پرداز (کارفرما) و مهندس علی محمدی (پیمانکار) منعقد می‌گردد.
+موضوع قرارداد: ارائه خدمات پشتیبانی فنی و آموزش کاربران نرم‌افزار حسابداری دفتر.
+مبلغ کل قرارداد: ۵۰۰,۰۰۰,۰۰۰ ریال که در دو قسط پرداخت می‌شود.
+قسط اول به مبلغ ۲۰۰,۰۰۰,۰۰۰ ریال و قسط دوم به مبلغ ۳۰۰,۰۰۰,۰۰۰ ریال تعیین شده است.
+مهلت پرداخت قسط اول حداکثر تا تاریخ ۱۵ اسفند ۱۴۰۵ و مهلت پرداخت قسط دوم همزمان با تحویل نهایی است.
+تاریخ قرارداد: ۱ آبان ۱۴۰۵ — مدت قرارداد ۶ ماه از تاریخ امضا است.
+موعد تحویل نسخه نهایی و مستندات حداکثر تا ۲۰ بهمن ۱۴۰۵ تعیین می‌شود.
+فسخ: در صورت تأخیر، اخطار کتبی صادر می‌شود و پیمانکار حداکثر تا ۵ اسفند ۱۴۰۵ برای اعلام برنامه جبرانی فرصت دارد و سپس مهلت رفع نقص ۱۵ روزه آغاز می‌گردد.
+پایان قرارداد: ۳۱ خرداد ۱۴۰۶ و تسویه نهایی در همان روز انجام می‌شود.
+امضای طرفین: این قرارداد در دو نسخه با امضای طرفین تنظیم و مبادله شد."""
+
+SAMPLE_MINUTES = """صورتجلسه هماهنگی دفتر — ۵ آبان ۱۴۰۵
+
+حاضران: مدیر دفتر، منشی، آقای رضایی.
+موضوع جلسه: بررسی روند پرونده‌ها و برنامه آموزش کارکنان.
+تصمیم: پیگیری آموزش نرم‌افزار برای کارکنان جدید بر عهده آقای رضایی گذاشته شد.
+آقای رضایی موظف است گزارش پیشرفت آموزش را حداکثر تا ۱۰ آذر ۱۴۰۵ ارائه کند.
+همچنین مقرر شد فهرست قراردادهای در حال اتمام تا پایان هفته بررسی شود."""
+
+
+def seed_sample(c: sqlite3.Connection) -> dict:
+    title = "پرونده نمونه — قرارداد خدمات"
+    existing = c.execute("SELECT id FROM cases WHERE title=?", (title,)).fetchone()
+    if existing:
+        case_id = existing["id"]
+    else:
+        cur = c.execute(
+            "INSERT INTO cases(title,client,created_at,updated_at) "
+            "VALUES(?,?,?,?)", (title, "شرکت آریا داده‌پرداز",
+                                datetime.now().isoformat(timespec="seconds"),
+                                datetime.now().isoformat(timespec="seconds")))
+        case_id = cur.lastrowid
+    docs = []
+    for name, text in (("قرارداد-خدمات-نمونه.txt", SAMPLE_CONTRACT),
+                       ("صورتجلسه-نمونه.txt", SAMPLE_MINUTES)):
+        try:
+            docs.append(ingest_document(c, case_id, name,
+                                        text.encode("utf-8")))
+        except HTTPException:
+            pass  # already seeded
+    prevention.extract_candidates(c, case_id)
+    return {"case_id": case_id, "documents": docs}
+
+
+# ------------------------------------------------------------------- app
+app = FastAPI(title="Office AI Assistant", version=APP_VERSION)
+
+
+@app.middleware("http")
+async def session_guard(request: Request, call_next):
+    if SESSION_TOKEN and request.url.path.startswith("/api/") \
+            and request.url.path != "/api/health":
+        if request.headers.get("x-session-token") != SESSION_TOKEN:
+            return JSONResponse({"detail": "نشست نامعتبر است"}, status_code=401)
+    return await call_next(request)
+
+
+class CaseIn(BaseModel):
+    title: str
+    client: str = ""
+
+
+class ChatIn(BaseModel):
+    query: str
+    case_id: int | None = None
+
+
+class ConfirmIn(BaseModel):
+    assignee: str | None = None
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "version": APP_VERSION,
+            "ollama": ollama_status(), "data_dir": str(DATA_DIR)}
+
+
+@app.get("/api/system/check")
+def system_check():
+    disk = shutil.disk_usage(DATA_DIR)
+    info = {"platform": platform.platform(),
+            "windows_ok": platform.system() != "Windows"
+            or int(platform.release() or 0) >= 10,
+            "free_disk_gb": round(disk.free / 1e9, 1)}
+    try:
+        import ctypes
+        class Mem(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        m = Mem()
+        m.dwLength = ctypes.sizeof(Mem)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            info["total_ram_gb"] = round(m.ullTotalPhys / 1e9, 1)
+            info["free_ram_gb"] = round(m.ullAvailPhys / 1e9, 1)
+    except Exception:
+        info["total_ram_gb"] = None
+    info["ram_ok"] = (info.get("total_ram_gb") or 99) >= 8
+    info["disk_ok"] = info["free_disk_gb"] >= 5
+    return info
+
+
+@app.get("/api/cases")
+def list_cases():
+    with conn() as c:
+        rows = c.execute(
+            "SELECT cs.*, (SELECT COUNT(*) FROM documents d "
+            "WHERE d.case_id=cs.id) AS doc_count FROM cases cs "
+            "ORDER BY cs.updated_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+@app.post("/api/cases")
+def create_case(body: CaseIn):
+    now = datetime.now().isoformat(timespec="seconds")
+    with conn() as c:
+        cur = c.execute("INSERT INTO cases(title,client,created_at,updated_at) "
+                        "VALUES(?,?,?,?)", (body.title, body.client, now, now))
+        return {"id": cur.lastrowid, "title": body.title, "client": body.client}
+
+
+@app.delete("/api/cases/{case_id}")
+def delete_case(case_id: int):
+    with conn() as c:
+        doc_ids = [r[0] for r in c.execute(
+            "SELECT id FROM documents WHERE case_id=?", (case_id,))]
+        for did in doc_ids:
+            c.execute("DELETE FROM chunks WHERE document_id=?", (did,))
+        for tbl in ("documents", "deadlines", "tasks", "receivables"):
+            c.execute(f"DELETE FROM {tbl} WHERE case_id=?", (case_id,))
+        c.execute("DELETE FROM cases WHERE id=?", (case_id,))
+    return {"deleted": True}
+
+
+@app.get("/api/cases/{case_id}/documents")
+def list_documents(case_id: int):
+    with conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM documents WHERE case_id=? ORDER BY created_at DESC",
+            (case_id,))]
+
+
+@app.post("/api/cases/{case_id}/documents")
+async def upload_document(case_id: int, file: UploadFile = File(...)):
+    data = await file.read()
+    with _lock, conn() as c:
+        if not c.execute("SELECT 1 FROM cases WHERE id=?", (case_id,)).fetchone():
+            raise HTTPException(404, "پرونده یافت نشد")
+        try:
+            doc = ingest_document(c, case_id, file.filename or "file", data)
+        except ValueError:
+            raise HTTPException(
+                415, "فرمت پشتیبانی نمی‌شود (PDF, DOCX, XLSX, TXT)")
+        extraction = prevention.extract_candidates(c, case_id)
+    return {**doc, "extraction": extraction}
+
+
+@app.delete("/api/documents/{doc_id}")
+def delete_document(doc_id: int):
+    with conn() as c:
+        c.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
+        c.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+    return {"deleted": True}
+
+
+@app.post("/api/cases/{case_id}/sample")
+def create_sample(case_id: int | None = None):
+    with _lock, conn() as c:
+        return seed_sample(c)
+
+
+@app.post("/api/chat")
+def chat(body: ChatIn):
+    with conn() as c:
+        sources = retriever.search(c, body.query, body.case_id)
+    citations = [{"filename": s["filename"], "page": s["page"],
+                  "document_id": s["doc_id"], "score": s["score"],
+                  "text": s["text"][:300]} for s in sources]
+    with conn() as c:
+        needs_ocr = False
+        if body.case_id:
+            needs_ocr = bool(c.execute(
+                "SELECT 1 FROM documents WHERE case_id=? AND "
+                "pages_without_text>0", (body.case_id,)).fetchone())
+    if not sources:
+        return {"answer": "در اسناد یافت نشد.", "sources": [], "mode": "none",
+                "needs_ocr": needs_ocr}
+    status = ollama_status()
+    answer, mode = None, "extractive"
+    if status["available"] and status["model_present"]:
+        answer = llm_answer(body.query, sources)
+        if answer:
+            mode = "llm"
+    if not answer:
+        answer = extractive_answer(sources)
+    return {"answer": answer, "sources": citations, "mode": mode,
+            "needs_ocr": needs_ocr}
+
+
+@app.get("/api/cases/{case_id}/prevention")
+def prevention_dashboard(case_id: int):
+    with conn() as c:
+        if not c.execute("SELECT 1 FROM cases WHERE id=?", (case_id,)).fetchone():
+            raise HTTPException(404, "پرونده یافت نشد")
+        dash = prevention.build_dashboard(c, case_id)
+        names = {r["id"]: r["filename"] for r in c.execute(
+            "SELECT id, filename FROM documents WHERE case_id=?", (case_id,))}
+    for group in ("deadlines", "receivables"):
+        for item in dash[group]:
+            item["source_filename"] = names.get(item.get("source_document_id"))
+    return dash
+
+
+@app.post("/api/cases/{case_id}/prevention/extract")
+def prevention_extract(case_id: int):
+    with conn() as c:
+        if not c.execute("SELECT 1 FROM cases WHERE id=?", (case_id,)).fetchone():
+            raise HTTPException(404, "پرونده یافت نشد")
+        result = prevention.extract_candidates(c, case_id)
+        return {**result, "dashboard": prevention.build_dashboard(c, case_id)}
+
+
+@app.post("/api/deadlines/{deadline_id}/confirm")
+def confirm_deadline(deadline_id: int, body: ConfirmIn):
+    with conn() as c:
+        row = c.execute("SELECT * FROM deadlines WHERE id=?",
+                        (deadline_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "مهلت یافت نشد")
+        c.execute("UPDATE deadlines SET status='confirmed', assignee=? "
+                  "WHERE id=?", (body.assignee, deadline_id))
+        task_id = None
+        if body.assignee:
+            cur = c.execute(
+                "INSERT INTO tasks(case_id,deadline_id,title,assignee,due_date,"
+                "status,created_at) VALUES(?,?,?,?,?,'open',?)",
+                (row["case_id"], deadline_id,
+                 f"پیگیری: {row['title']}", body.assignee, row["due_date"],
+                 datetime.now().isoformat(timespec="seconds")))
+            task_id = cur.lastrowid
+        touch_case(c, row["case_id"])
+        return {"confirmed": True, "task_id": task_id,
+                "dashboard": prevention.build_dashboard(c, row["case_id"])}
+
+
+@app.post("/api/deadlines/{deadline_id}/reject")
+def reject_deadline(deadline_id: int):
+    with conn() as c:
+        row = c.execute("SELECT case_id FROM deadlines WHERE id=?",
+                        (deadline_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "مهلت یافت نشد")
+        c.execute("UPDATE deadlines SET status='rejected' WHERE id=?",
+                  (deadline_id,))
+        return {"rejected": True,
+                "dashboard": prevention.build_dashboard(c, row[0])}
+
+
+class TaskIn(BaseModel):
+    title: str
+    assignee: str = ""
+    due_date: str | None = None
+
+
+@app.post("/api/cases/{case_id}/tasks")
+def create_task(case_id: int, body: TaskIn):
+    with conn() as c:
+        cur = c.execute(
+            "INSERT INTO tasks(case_id,deadline_id,title,assignee,due_date,"
+            "status,created_at) VALUES(?,NULL,?,?,?,'open',?)",
+            (case_id, body.title, body.assignee, body.due_date,
+             datetime.now().isoformat(timespec="seconds")))
+        touch_case(c, case_id)
+        return {"id": cur.lastrowid,
+                "dashboard": prevention.build_dashboard(c, case_id)}
+
+
+@app.post("/api/tasks/{task_id}/done")
+def done_task(task_id: int):
+    with conn() as c:
+        row = c.execute("SELECT case_id FROM tasks WHERE id=?",
+                        (task_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "وظیفه یافت نشد")
+        c.execute("UPDATE tasks SET status='done' WHERE id=?", (task_id,))
+        touch_case(c, row[0])
+        return {"done": True, "dashboard": prevention.build_dashboard(c, row[0])}
+
+
+@app.post("/api/receivables/{recv_id}/paid")
+def pay_receivable(recv_id: int):
+    with conn() as c:
+        row = c.execute("SELECT case_id FROM receivables WHERE id=?",
+                        (recv_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "مبلغ یافت نشد")
+        c.execute("UPDATE receivables SET status='paid' WHERE id=?", (recv_id,))
+        touch_case(c, row[0])
+        return {"paid": True, "dashboard": prevention.build_dashboard(c, row[0])}
+
+
+# static renderer (served so the same UI works in Electron and web preview)
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.on_event("startup")
+def _startup():
+    init_storage()
+
+
+if __name__ == "__main__":
+    import uvicorn
+    init_storage()
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"),
+                port=int(os.environ.get("PORT", "8000")))
