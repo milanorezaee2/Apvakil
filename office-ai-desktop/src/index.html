@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>سندیار — دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css?v=7">
+<link rel="stylesheet" href="/static/styles.css?v=8">
 </head>
 <body data-view="home">
   <!-- Frameless title bar -->
@@ -141,8 +141,10 @@
               فایل را اینجا رها کنید یا کلیک کنید
               <small>PDF، Word، Excel، متن</small>
             </div>
-            <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" hidden>
+            <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" multiple hidden>
             <ul id="documents-list" class="list"></ul>
+            <button id="btn-import-folder" class="ghost-btn block">📥 وارد کردن پوشه کامل (هر زیرپوشه = یک پرونده)</button>
+            <input type="file" id="folder-input" webkitdirectory hidden>
             <button id="btn-goto-chat" class="primary block">💬 گفت‌وگو درباره این پرونده</button>
           </div>
         </div>
@@ -311,8 +313,8 @@
   </div>
 
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js?v=7"></script>
-  <script src="/static/renderer.js?v=7"></script>
-  <script src="/static/tools.js?v=7"></script>
+  <script src="/static/prevention.js?v=8"></script>
+  <script src="/static/renderer.js?v=8"></script>
+  <script src="/static/tools.js?v=8"></script>
 </body>
 </html>

@@ -73,7 +73,10 @@
     for (const c of cases) {
       const li = document.createElement('li');
       if (c.id === currentCaseId) li.className = 'selected';
-      li.innerHTML = `<span>${c.title}<br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند</span></span>`;
+      const dateStr = c.created_at
+        ? new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium' }).format(new Date(c.created_at))
+        : '';
+      li.innerHTML = `<span>${c.title}<br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند${dateStr ? ` — ${dateStr}` : ''}</span></span>`;
       const del = document.createElement('button');
       del.className = 'del'; del.textContent = '🗑';
       del.title = 'حذف پرونده';
@@ -180,13 +183,16 @@
     }
   }
 
-  async function uploadFile(file) {
-    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+  async function uploadToCase(caseId, file) {
     const form = new FormData();
     form.append('file', file);
+    return api(`/api/cases/${caseId}/documents`, { method: 'POST', body: form });
+  }
+
+  async function uploadFile(file) {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
     try {
-      const r = await api(`/api/cases/${currentCaseId}/documents`,
-        { method: 'POST', body: form });
+      const r = await uploadToCase(currentCaseId, file);
       if (r.needs_ocr) toast('سند بارگذاری شد؛ برخی صفحات اسکن‌شده‌اند و نیازمند OCR هستند.');
       else toast(`سند «${r.filename}» نمایه شد و استخراج پیشگیری انجام شد.`);
       await loadDocuments();
@@ -196,18 +202,76 @@
     }
   }
 
+  async function uploadMany(files) {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+    const list = [...files];
+    let done = 0;
+    for (const f of list) {
+      try { await uploadToCase(currentCaseId, f); done += 1; }
+      catch (e) { toast(e.message); }
+    }
+    await loadDocuments();
+    await refreshPreventionBadge();
+    if (list.length > 1) toast(`${fa(done)} سند از ${fa(list.length)} سند وارد پرونده شد.`);
+  }
+
+  const IMPORTABLE = ['.pdf', '.docx', '.xlsx', '.txt'];
+  async function importFolder(files) {
+    const all = [...files].filter((f) =>
+      IMPORTABLE.some((x) => f.name.toLowerCase().endsWith(x)));
+    if (!all.length) {
+      return toast('در این پوشه فایل قابل پشتیبانی (PDF، Word، Excel، متن) پیدا نشد.');
+    }
+    const groups = new Map();
+    for (const f of all) {
+      const parts = (f.webkitRelativePath || f.name).split('/');
+      const title = parts.length >= 3 ? parts[1] : parts[0];
+      if (!groups.has(title)) groups.set(title, []);
+      groups.get(title).push(f);
+    }
+    toast(`در حال وارد کردن ${fa(all.length)} فایل در ${fa(groups.size)} پرونده…`);
+    const existing = await api('/api/cases');
+    const byTitle = new Map(existing.map((c) => [c.title, c.id]));
+    let okCount = 0; let skipCount = 0; let firstCase = null;
+    for (const [title, groupFiles] of groups) {
+      let caseId = byTitle.get(title);
+      if (!caseId) {
+        const c = await api('/api/cases', {
+          method: 'POST', body: JSON.stringify({ title, client: '' }),
+        });
+        caseId = c.id; byTitle.set(title, caseId);
+      }
+      if (!firstCase) firstCase = caseId;
+      for (const f of groupFiles) {
+        try { await uploadToCase(caseId, f); okCount += 1; }
+        catch (e) { skipCount += 1; }
+      }
+    }
+    await loadCases();
+    if (firstCase) await selectCase(firstCase);
+    toast(`وارد کردن تمام شد: ${fa(okCount)} سند در ${fa(groups.size)} پرونده.` +
+      (skipCount ? ` ${fa(skipCount)} فایل رد شد (تکراری یا خراب).` : ''));
+  }
+
   function bindUpload() {
     const zone = $('drop-zone');
     zone.onclick = () => $('file-input').click();
     $('file-input').onchange = (e) => {
-      if (e.target.files[0]) uploadFile(e.target.files[0]);
+      if (e.target.files.length) uploadMany(e.target.files);
       e.target.value = '';
     };
     zone.ondragover = (e) => { e.preventDefault(); zone.classList.add('drag'); };
     zone.ondragleave = () => zone.classList.remove('drag');
     zone.ondrop = (e) => {
       e.preventDefault(); zone.classList.remove('drag');
-      if (e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]);
+      if (e.dataTransfer.files.length) uploadMany(e.dataTransfer.files);
+    };
+    const impBtn = $('btn-import-folder');
+    if (impBtn) impBtn.onclick = () => $('folder-input').click();
+    const folderInput = $('folder-input');
+    if (folderInput) folderInput.onchange = (e) => {
+      if (e.target.files.length) importFolder(e.target.files);
+      e.target.value = '';
     };
   }
 
