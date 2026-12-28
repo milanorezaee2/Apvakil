@@ -1,6 +1,6 @@
 {
   "name": "office-ai-desktop",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "سندیار — دستیار هوشمند اسناد؛ آفلاین، برای دفاتر حقوقی، مطب‌ها و حسابداری",
   "main": "electron/main.js",
   "private": true,

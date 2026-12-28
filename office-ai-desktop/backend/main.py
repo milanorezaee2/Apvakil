@@ -37,8 +37,19 @@ import crypto_vault
 import license as license_mod
 import prevention
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+
+# Ollama lives on THIS machine (loopback). Never route it through a
+# system proxy/VPN: urllib picks up the Windows system proxy, and many
+# VPN/proxy tools then fail 127.0.0.1 - while browsers silently bypass
+# localhost, so "Ollama is running" in the browser yet the app cannot
+# reach it. An empty ProxyHandler means: always connect directly.
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _ollama_open(req, timeout):
+    return _LOCAL_OPENER.open(req, timeout=timeout)
 
 def _total_ram_gb() -> float:
     """Total physical RAM in GB (Windows via GlobalMemoryStatusEx)."""
@@ -433,7 +444,7 @@ def cloud_free_answer(cfg: dict, messages: list[dict]) -> str | None:
 def ollama_status() -> dict:
     try:
         req = urllib.request.Request(f"{OLLAMA_URL}/api/tags")
-        with urllib.request.urlopen(req, timeout=3) as resp:
+        with _ollama_open(req, timeout=3) as resp:
             tags = json.loads(resp.read().decode("utf-8"))
         names = [m.get("name", "") for m in tags.get("models", [])]
         return {"available": True, "model": OLLAMA_MODEL,
@@ -461,7 +472,7 @@ def llm_answer(query: str, sources: list[dict]) -> str | None:
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with _ollama_open(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return (data.get("message") or {}).get("content") or None
     except Exception:
@@ -477,7 +488,7 @@ def llm_free_answer(messages: list[dict]) -> str | None:
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with _ollama_open(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return (data.get("message") or {}).get("content") or None
     except Exception:
@@ -1436,7 +1447,7 @@ def chat_stream(body: ChatIn):
                 f"{OLLAMA_URL}/api/chat", data=payload,
                 headers={"Content-Type": "application/json"})
             try:
-                with urllib.request.urlopen(req, timeout=300) as resp:
+                with _ollama_open(req, timeout=300) as resp:
                     for line in resp:
                         try:
                             obj = json.loads(line.decode("utf-8"))
@@ -1795,7 +1806,7 @@ def _llm_summarize(text: str) -> str | None:
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with _ollama_open(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return (data.get("message") or {}).get("content")
     except Exception:
