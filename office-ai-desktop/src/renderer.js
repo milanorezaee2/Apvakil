@@ -656,6 +656,7 @@
       const s = await api('/api/license/status');
       window._licenseState = s;
       $('machine-code').textContent = s.machine_code;
+      initOnlineActivation();
       const badge = $('license-trial-note');
       if (badge) badge.remove();
       if (s.state === 'trial') {
@@ -675,6 +676,65 @@
     } catch (e) { return true; } // never brick the app on a status hiccup
   }
 
+  let onlinePollTimer = null;
+  async function initOnlineActivation() {
+    const box = $('online-act');
+    if (!box) return;
+    try {
+      const info = await api('/api/activation/online-info');
+      if (!info.available) { box.classList.add('hidden'); return; }
+      box.classList.remove('hidden');
+      if (info.office_name) $('lic-name').value = info.office_name;
+      if (info.office_phone) $('lic-phone').value = info.office_phone;
+      if (info.requested) {
+        $('lic-online-state').textContent =
+          'درخواست شما برای فروشنده فرستاده شده؛ منتظر تأیید هستیم…';
+        pollOnlineActivation();
+        startOnlinePolling();
+      }
+    } catch (e) { /* best-effort */ }
+  }
+
+  async function pollOnlineActivation() {
+    try {
+      const r = await api('/api/activation/online-status');
+      if (r.status === 'approved') {
+        stopOnlinePolling();
+        window._licenseState = r.license;
+        $('license-overlay').classList.add('hidden');
+        toast('برنامه فعال شد. ممنون از خرید شما!');
+      } else if (r.status === 'denied') {
+        stopOnlinePolling();
+        $('lic-online-state').textContent =
+          'درخواست رد شد؛ با فروشنده تماس بگیرید یا کد دستی وارد کنید.';
+      } else if (r.status === 'pending' || r.status === 'unknown') {
+        $('lic-online-state').textContent =
+          'درخواست فرستاده شده؛ منتظر تأیید فروشنده هستیم…';
+      }
+    } catch (e) { /* keep polling quietly */ }
+  }
+
+  function startOnlinePolling() {
+    stopOnlinePolling();
+    onlinePollTimer = setInterval(pollOnlineActivation, 8000);
+  }
+  function stopOnlinePolling() {
+    if (onlinePollTimer) { clearInterval(onlinePollTimer); onlinePollTimer = null; }
+  }
+
+  async function requestOnlineActivation() {
+    const name = $('lic-name').value.trim();
+    if (!name) return toast('نام شما یا نام دفتر را بنویسید.');
+    try {
+      await api('/api/activation/request-online', {
+        method: 'POST',
+        body: JSON.stringify({ name, phone: $('lic-phone').value.trim() }) });
+      $('lic-online-state').textContent =
+        'درخواست فرستاده شد ✅ منتظر تأیید فروشنده هستیم…';
+      startOnlinePolling();
+    } catch (e) { toast(e.message); }
+  }
+
   async function activateLicense() {
     const key = $('license-key').value.trim();
     if (!key) return toast('کد فعال‌سازی را وارد کنید.');
@@ -690,6 +750,8 @@
   // -------------------------------------------------------------------- boot
   document.addEventListener('DOMContentLoaded', async () => {
     $('btn-activate').onclick = activateLicense;
+    const oaBtn = $('btn-online-activate');
+    if (oaBtn) oaBtn.onclick = requestOnlineActivation;
     $('btn-copy-machine').onclick = async () => {
       try { await navigator.clipboard.writeText($('machine-code').textContent); toast('کد رایانه کپی شد.'); } catch (e) {}
     };

@@ -147,6 +147,19 @@
     await window.assistantAPI.saveServerConfig({ mode, serverUrl });
   }
 
+  async function loadServerCfg() {
+    const st = $('srv-state');
+    if (!st) return;
+    try {
+      const r = await api('/api/settings/server');
+      if (r.server_url) $('srv-url').value = r.server_url;
+      if (r.office_name) $('srv-office').value = r.office_name;
+      st.textContent = r.server_url
+        ? `سرور فروشنده: ${r.server_url}${r.bundled ? ' (داخل نصب‌کننده تنظیم شده)' : ''}`
+        : 'سروری تنظیم نشده؛ فعال‌سازی با کد دستی است.';
+    } catch (e) { /* best-effort */ }
+  }
+
   async function onTool(act) {
     const cid = caseId();
     const out = $('tool-output');
@@ -179,6 +192,11 @@
         window.open(`/api/cases/${cid}/reports/excel`, '_blank');
       } else if (act === 'print') {
         window.open(`/api/cases/${cid}/reports/print`, '_blank');
+      } else if (act === 'server-save') {
+        await api('/api/settings/server', { method: 'POST',
+          body: JSON.stringify({ server_url: $('srv-url').value,
+                                 office_name: $('srv-office').value }) });
+        toast('تنظیمات سرور ذخیره شد ✅'); loadServerCfg();
       } else if (act === 'lan-save') {
         await saveLan();
       } else if (act === 'backup') {
@@ -214,7 +232,8 @@
       } else if (act === 'update-check') {
         const r = await api('/api/system/update-check');
         $('update-result').textContent = r.update_available
-          ? `نسخه جدید ${r.latest} آماده است! ${r.notes || ''}`
+          ? `نسخه جدید ${r.latest} آماده است! ${r.notes || ''}` +
+            (r.url ? ` دانلود: ${r.url}` : ' از فروشنده فایل نصب تازه را بگیرید.')
           : (r.message || `نسخه فعلی (${r.current}) به‌روز است.`);
       }
     } catch (e) { toast(e.message); }
@@ -262,7 +281,7 @@
     });
     if (view === 'calendar') renderCalendar();
     if (view === 'tools') { fillDocSelectors(); }
-    if (view === 'settings') { listBackups(); loadOnline(); loadLan(); }
+    if (view === 'settings') { listBackups(); loadOnline(); loadLan(); loadServerCfg(); }
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
