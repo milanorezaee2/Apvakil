@@ -92,6 +92,13 @@
       if (c.id === currentCaseId) opt.selected = true;
       select.appendChild(opt);
     }
+    const hc = $('home-cases-count');
+    if (hc) hc.textContent = fa(cases.length);
+    const chatSel = $('chat-case-select');
+    if (chatSel) {
+      chatSel.innerHTML = select.innerHTML;
+      chatSel.value = currentCaseId || '';
+    }
   }
 
   async function selectCase(id) {
@@ -339,6 +346,8 @@
       const badge = $('alert-badge');
       badge.textContent = fa(n);
       badge.classList.toggle('hidden', n === 0);
+      const ha = $('home-alerts-count');
+      if (ha) ha.textContent = fa(n);
       return dash;
     } catch (e) { /* badge is best-effort */ }
   }
@@ -431,11 +440,66 @@
 
   function switchView(view) {
     currentView = view;
-    $('view-chat').classList.toggle('hidden', view !== 'chat');
-    $('view-prevention').classList.toggle('hidden', view !== 'prevention');
-    $('nav-chat').classList.toggle('active', view === 'chat');
-    $('nav-prevention').classList.toggle('active', view === 'prevention');
+    document.body.dataset.view = view;
+    ['home', 'cases', 'chat', 'freechat', 'prevention'].forEach((v) => {
+      const el = $(`view-${v}`);
+      if (el) el.classList.toggle('hidden', v !== view);
+      const nav = $(`nav-${v}`);
+      if (nav) nav.classList.toggle('active', v === view);
+    });
+    const vCal = $('view-calendar');
+    if (vCal && view !== 'calendar') vCal.classList.add('hidden');
+    const vTools = $('view-tools');
+    if (vTools && view !== 'tools') vTools.classList.add('hidden');
+    const vSettings = $('view-settings');
+    if (vSettings && view !== 'settings') vSettings.classList.add('hidden');
     if (view === 'prevention') showPrevention();
+  }
+
+  // ------------------------------------------------------------- free chat
+  const fcHistory = [];
+  let fcOnline = false;
+  function fcAdd(role, text, mode) {
+    const box = $('freechat-messages');
+    if (!box) return null;
+    const div = document.createElement('div');
+    div.className = `msg ${role === 'user' ? 'user' : 'bot'}`;
+    const span = document.createElement('span');
+    span.textContent = text;
+    div.appendChild(span);
+    const out = { div, span };
+    out.setMode = (m) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'sources';
+      const chip = document.createElement('span');
+      chip.className = 'chip mode';
+      chip.textContent = m === 'online' ? '☁️ پاسخ آنلاین' : '🤖 مدل آفلاین';
+      wrap.appendChild(chip);
+      div.appendChild(wrap);
+    };
+    if (mode) out.setMode(mode);
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+    return out;
+  }
+  async function sendFreeChat(ev) {
+    ev.preventDefault();
+    const input = $('freechat-input');
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+    fcAdd('user', q);
+    const pending = fcAdd('bot', 'در حال فکر کردن…');
+    try {
+      const r = await api('/api/freechat', {
+        method: 'POST',
+        body: JSON.stringify({ message: q, history: fcHistory.slice(-12), online: fcOnline }),
+      });
+      fcHistory.push({ role: 'user', content: q }, { role: 'assistant', content: r.reply });
+      if (pending) { pending.span.textContent = r.reply; pending.setMode(r.mode); }
+    } catch (e) {
+      if (pending) pending.span.textContent = `نشد: ${e.message} — اگر مدل آفلاین خاموش است، دکمه «آنلاین» را بزنید یا Ollama را روشن کنید.`;
+    }
   }
 
   // --------------------------------------------------------------- license
@@ -502,6 +566,44 @@
     });
     const heroSample = $('hero-sample');
     if (heroSample) heroSample.addEventListener('click', createSample);
+    const navHomeBtn = $('nav-home');
+    if (navHomeBtn) navHomeBtn.onclick = () => switchView('home');
+    const navCasesBtn = $('nav-cases');
+    if (navCasesBtn) navCasesBtn.onclick = () => switchView('cases');
+    const navFcBtn = $('nav-freechat');
+    if (navFcBtn) navFcBtn.onclick = () => switchView('freechat');
+    const homeSample = $('home-sample');
+    if (homeSample) homeSample.addEventListener('click', createSample);
+    const chatSelEl = $('chat-case-select');
+    if (chatSelEl) chatSelEl.addEventListener('change', () => selectCase(chatSelEl.value || null));
+    const gotoChat = $('btn-goto-chat');
+    if (gotoChat) gotoChat.addEventListener('click', () => $('nav-chat').click());
+    const fcForm = $('freechat-form');
+    if (fcForm) fcForm.addEventListener('submit', sendFreeChat);
+    const fcLocal = $('fc-mode-local');
+    const fcOnlineBtn = $('fc-mode-online');
+    const setFcMode = (online) => {
+      fcOnline = online;
+      if (fcLocal) fcLocal.classList.toggle('active', !online);
+      if (fcOnlineBtn) fcOnlineBtn.classList.toggle('active', online);
+    };
+    if (fcLocal) fcLocal.onclick = () => setFcMode(false);
+    if (fcOnlineBtn) fcOnlineBtn.onclick = () => setFcMode(true);
+    const fcClear = $('freechat-clear');
+    if (fcClear) fcClear.onclick = () => {
+      fcHistory.length = 0;
+      $('freechat-messages').innerHTML = '';
+      fcAdd('bot', 'گفت‌وگوی تازه شروع شد. هرچه می‌خواهید بپرسید.');
+    };
+    if ($('freechat-messages') && !$('freechat-messages').children.length) {
+      fcAdd('bot', 'سلام! من چت آزاد سندیارم. هر سؤالی دارید بپرسید؛ برای پرسش درباره اسناد، از «گفت‌وگو با اسناد» استفاده کنید.');
+    }
+    document.querySelectorAll('[data-goto]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const nav = document.getElementById('nav-' + el.dataset.goto);
+        if (nav) nav.click();
+      });
+    });
     $('nav-chat').onclick = () => switchView('chat');
     $('nav-prevention').onclick = () => switchView('prevention');
     if (window.assistantAPI && window.assistantAPI.onBackendStatus) {

@@ -34,8 +34,9 @@ import crypto_vault
 import license as license_mod
 import prevention
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "4096"))
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
 SESSION_TOKEN = os.environ.get("ASSISTANT_SESSION_TOKEN", "")
 
@@ -335,6 +336,40 @@ def cloud_answer(query: str, sources: list[dict],
         return None
 
 
+FREE_SYSTEM = (
+    "تو «سندیار» هستی، یک دستیار گفت‌وگوی آزاد، صمیمی و دقیق. به فارسی ساده "
+    "پاسخ بده. این گفت‌وگو آزاد است و ربطی به اسناد پرونده ندارد؛ از دانش "
+    "عمومی خودت استفاده کن. اگر چیزی را نمی‌دانی، صادقانه بگو نمی‌دانم.")
+
+
+def _clean_history(history) -> list[dict]:
+    """Keep only the last few user/assistant turns; never log content."""
+    out = []
+    if isinstance(history, list):
+        for item in history[-12:]:
+            if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
+                text = str(item.get("content") or "")[:4000]
+                if text:
+                    out.append({"role": item["role"], "content": text})
+    return out
+
+
+def cloud_free_answer(cfg: dict, messages: list[dict]) -> str | None:
+    """OpenAI-compatible free chat. Only called in online mode."""
+    payload = json.dumps({"model": cfg["model"], "messages": messages,
+                          "temperature": 0.7}).encode("utf-8")
+    req = urllib.request.Request(
+        cfg["base_url"].rstrip("/") + "/chat/completions", data=payload,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg['_key']}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+
+
 # ------------------------------------------------------------------ LLM
 def ollama_status() -> dict:
     try:
@@ -372,6 +407,40 @@ def llm_answer(query: str, sources: list[dict]) -> str | None:
         return (data.get("message") or {}).get("content") or None
     except Exception:
         return None
+
+
+def llm_free_answer(messages: list[dict]) -> str | None:
+    """Free (non-document) chat with the local model via Ollama."""
+    payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
+                          "stream": False,
+                          "options": {"num_ctx": NUM_CTX, "temperature": 0.7}}
+                         ).encode("utf-8")
+    req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return (data.get("message") or {}).get("content") or None
+    except Exception:
+        return None
+
+
+def free_chat_reply(message: str, history, want_online: bool):
+    """Free chat engine: optional online (ChatGPT-compatible) first when the
+    user picked it and online mode is on; otherwise the local model.
+    Returns (mode, reply|None); mode is 'online', 'llm' or 'unavailable'."""
+    messages = [{"role": "system", "content": FREE_SYSTEM}]         + _clean_history(history)         + [{"role": "user", "content": message}]
+    if want_online:
+        with conn() as c:
+            cfg = online_config(c)
+        if cfg["enabled"] and cfg["has_key"]:
+            answer = cloud_free_answer(cfg, messages)
+            if answer:
+                return "online", answer
+    answer = llm_free_answer(messages)
+    if answer:
+        return "llm", answer
+    return "unavailable", None
 
 
 def extractive_answer(sources: list[dict]) -> str:
@@ -516,6 +585,21 @@ def case_online_set(case_id: int, body: CaseOnlineIn):
            "اجازه حالت آنلاین برای پرونده " +
            ("داده" if body.allowed else "برداشته") + " شد")
     return {"case_id": case_id, "online_allowed": body.allowed}
+
+
+@app.post("/api/freechat")
+def freechat(body: dict):
+    """General free chat (not document-grounded). History lives only in the
+    client; message text is never logged or stored server-side."""
+    message = str((body or {}).get("message") or "").strip()
+    if not message:
+        raise HTTPException(400, "پیام خالی است.")
+    mode, reply = free_chat_reply(message, (body or {}).get("history"),
+                                  bool((body or {}).get("online")))
+    if reply is None:
+        raise HTTPException(
+            503, "مدل در دسترس نیست؛ Ollama را روشن کنید یا حالت آنلاین را فعال کنید.")
+    return {"reply": reply, "mode": mode}
 
 
 @app.get("/api/license/status")

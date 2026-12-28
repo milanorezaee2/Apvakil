@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>سندیار — دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css?v=5">
+<link rel="stylesheet" href="/static/styles.css?v=7">
 </head>
 <body data-view="home">
   <!-- Frameless title bar -->
@@ -22,46 +22,27 @@
   </header>
 
   <div id="app">
-    <!-- Side navigation -->
+    <!-- Side navigation (grouped) -->
     <aside id="sidenav">
       <div class="side-brand">
         <img src="/static/assets/logo.png" alt="سندیار" class="side-logo">
         <div class="side-brand-text"><b>سندیار</b><span>دستیار هوشمند اسناد</span></div>
       </div>
+
       <button id="nav-home" class="nav-btn active">🏠 خانه</button>
+      <button id="nav-cases" class="nav-btn">📁 پرونده‌ها و اسناد</button>
       <button id="nav-chat" class="nav-btn">💬 گفت‌وگو با اسناد</button>
+      <button id="nav-freechat" class="nav-btn">💭 چت آزاد</button>
+
+      <div class="nav-label">پیگیری کارها</div>
       <button id="nav-prevention" class="nav-btn">🛡️ مهلت‌ها و هشدارها <span id="alert-badge" class="badge hidden">۰</span></button>
       <button id="nav-calendar" class="nav-btn">📅 تقویم</button>
-      <button id="nav-tools" class="nav-btn">🧰 ابزارها</button>
+
+      <div class="nav-label">امکانات</div>
+      <button id="nav-tools" class="nav-btn">🧰 ابزار اسناد</button>
+      <button id="nav-settings" class="nav-btn">⚙️ تنظیمات</button>
+
       <div class="sidenav-foot">🔒 اسناد شما هرگز از این رایانه خارج نمی‌شوند.</div>
-    </aside>
-    <!-- Cases & documents panel -->
-    <aside id="sidebar">
-      <div class="panel-head">
-        <h2>📁 پرونده‌ها</h2>
-        <button id="btn-create-sample" class="btn-gold">✦ پرونده نمونه</button>
-      </div>
-      <input id="global-search" type="search" placeholder="جست‌وجو در پرونده‌ها…">
-      <select id="toolbar-case"></select>
-
-      <details class="fold">
-        <summary>➕ پرونده جدید بساز</summary>
-        <input id="new-case-title" placeholder="عنوان پرونده (مثلاً قرارداد آقای رضایی)">
-        <input id="new-case-client" placeholder="نام موکل / مشتری">
-        <button id="btn-new-case" class="primary block">ساخت پرونده</button>
-      </details>
-
-      <h3 class="panel-sub">همه پرونده‌ها</h3>
-      <ul id="cases-list" class="list"></ul>
-
-      <h3 class="panel-sub">اسناد این پرونده</h3>
-      <div id="drop-zone">
-        <div class="dz-icon">⬆</div>
-        فایل را اینجا رها کنید یا کلیک کنید
-        <small>PDF، Word، Excel، متن</small>
-      </div>
-      <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" hidden>
-      <ul id="documents-list" class="list"></ul>
     </aside>
 
     <!-- Main -->
@@ -79,16 +60,16 @@
               <span class="hc-desc">سؤال بنویسید؛ جواب را از فایل‌هایتان پیدا می‌کنم، با نام فایل و شماره صفحه.</span>
             </button>
 
+            <button class="home-card c-green" data-goto="cases">
+              <span class="hc-icon">📁</span>
+              <span class="hc-title">پرونده‌ها و اسناد</span>
+              <span class="hc-desc"><b id="home-cases-count">۰</b> پرونده • <b id="home-docs-count">۰</b> سند</span>
+            </button>
+
             <button class="home-card c-orange" data-goto="prevention">
               <span class="hc-icon">🛡️</span>
               <span class="hc-title">مهلت‌ها و هشدارها</span>
               <span class="hc-desc">مهلت‌های نزدیک و کارهای عقب‌افتاده: <b id="home-alerts-count">—</b></span>
-            </button>
-
-            <button class="home-card c-green" data-goto="chat">
-              <span class="hc-icon">📁</span>
-              <span class="hc-title">پرونده‌های من</span>
-              <span class="hc-desc"><b id="home-cases-count">۰</b> پرونده • <b id="home-docs-count">۰</b> سند</span>
             </button>
 
             <button class="home-card c-violet" data-goto="calendar">
@@ -99,8 +80,20 @@
 
             <button class="home-card c-teal" data-goto="tools">
               <span class="hc-icon">🧰</span>
-              <span class="hc-title">ابزارها</span>
-              <span class="hc-desc">خلاصه سند، نامه آماده، گزارش، پشتیبان‌گیری و تنظیمات.</span>
+              <span class="hc-title">ابزار اسناد</span>
+              <span class="hc-desc">خلاصه سند، مقایسه دو سند، خواندن اسکن و ساختن نامه.</span>
+            </button>
+
+            <button class="home-card c-rose" data-goto="freechat">
+              <span class="hc-icon">💭</span>
+              <span class="hc-title">چت آزاد</span>
+              <span class="hc-desc">گفت‌وگوی آزاد با هوش مصنوعی، آفلاین یا آنلاین.</span>
+            </button>
+
+            <button class="home-card c-slate" data-goto="settings">
+              <span class="hc-icon">⚙️</span>
+              <span class="hc-title">تنظیمات</span>
+              <span class="hc-desc">گزارش و پشتیبان، رمز ورود، حالت آنلاین و به‌روزرسانی.</span>
             </button>
 
             <button class="home-card c-amber" id="home-sample">
@@ -119,8 +112,49 @@
         </div>
       </section>
 
+      <!-- Cases & documents -->
+      <section id="view-cases" class="view hidden">
+        <div class="cases-layout">
+          <div class="cases-col">
+            <div class="panel-head">
+              <h2>📁 پرونده‌ها</h2>
+              <button id="btn-create-sample" class="btn-gold">✦ پرونده نمونه</button>
+            </div>
+            <input id="global-search" type="search" placeholder="جست‌وجو در پرونده‌ها…">
+            <select id="toolbar-case"></select>
+
+            <details class="fold">
+              <summary>➕ پرونده جدید بساز</summary>
+              <input id="new-case-title" placeholder="عنوان پرونده (مثلاً قرارداد آقای رضایی)">
+              <input id="new-case-client" placeholder="نام موکل / مشتری">
+              <button id="btn-new-case" class="primary block">ساخت پرونده</button>
+            </details>
+
+            <h3 class="panel-sub">همه پرونده‌ها</h3>
+            <ul id="cases-list" class="list"></ul>
+          </div>
+
+          <div class="cases-col grow">
+            <h3 class="panel-sub first">📄 اسناد پرونده انتخاب‌شده</h3>
+            <div id="drop-zone">
+              <div class="dz-icon">⬆</div>
+              فایل را اینجا رها کنید یا کلیک کنید
+              <small>PDF، Word، Excel، متن</small>
+            </div>
+            <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" hidden>
+            <ul id="documents-list" class="list"></ul>
+            <button id="btn-goto-chat" class="primary block">💬 گفت‌وگو درباره این پرونده</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Chat view -->
       <section id="view-chat" class="view hidden">
+        <div id="chat-topbar">
+          <label for="chat-case-select">پرونده:</label>
+          <select id="chat-case-select"></select>
+          <span id="chat-context-bar" class="muted">پرونده‌ای انتخاب نشده است.</span>
+        </div>
         <div id="chat-scroll">
           <div id="chat-hero">
             <h1>💬 از اسنادتان بپرسید</h1>
@@ -134,10 +168,24 @@
           </div>
           <div id="chat-messages"></div>
         </div>
-        <div id="chat-context-bar" class="muted">پرونده‌ای انتخاب نشده است.</div>
         <form id="chat-form">
           <input id="chat-input" placeholder="پرسش خود را اینجا بنویسید…" autocomplete="off">
           <button type="submit" class="send-btn" title="پرسیدن">➤</button>
+        </form>
+      </section>
+
+      <!-- Free chat (general AI, offline or online) -->
+      <section id="view-freechat" class="view hidden">
+        <div class="page-head"><h2>💭 چت آزاد</h2><p class="muted">گفت‌وگوی آزاد با هوش مصنوعی برای سؤال‌های عمومی — جدا از اسناد پرونده.</p></div>
+        <div class="freechat-modes">
+          <button id="fc-mode-local" class="mode-btn active">🤖 آفلاین (مدل خودمان)</button>
+          <button id="fc-mode-online" class="mode-btn">☁️ آنلاین (ChatGPT)</button>
+          <button id="freechat-clear" class="ghost-btn">🗑 پاک کردن گفت‌وگو</button>
+        </div>
+        <div id="freechat-messages"></div>
+        <form id="freechat-form">
+          <input id="freechat-input" placeholder="هرچه می‌خواهید بپرسید…" autocomplete="off">
+          <button type="submit" class="send-btn" title="فرستادن">➤</button>
         </form>
       </section>
 
@@ -158,9 +206,9 @@
         <div id="cal-day-detail" class="pv-card"></div>
       </section>
 
-      <!-- Tools view -->
+      <!-- Document tools -->
       <section id="view-tools" class="view hidden">
-        <div class="page-head"><h2>🧰 ابزارها</h2><p class="muted">خلاصه‌سازی، مقایسه، گزارش، پشتیبان و تنظیمات.</p></div>
+        <div class="page-head"><h2>🧰 ابزار اسناد</h2><p class="muted">خلاصه‌سازی، مقایسه، خواندن اسکن و ساختن نامه از روی اسناد.</p></div>
         <div class="pv-card">
           <h3>🤖 ابزارهای هوش مصنوعی <span class="muted">(نسخه حرفه‌ای)</span></h3>
           <select id="tool-doc"></select>
@@ -188,6 +236,11 @@
           <button data-tool="excel">دانلود گزارش Excel</button>
           <button data-tool="print">گزارش چاپی (PDF)</button>
         </div>
+      </section>
+
+      <!-- Settings -->
+      <section id="view-settings" class="view hidden">
+        <div class="page-head"><h2>⚙️ تنظیمات</h2><p class="muted">پشتیبان، امنیت، حالت آنلاین و به‌روزرسانی برنامه.</p></div>
         <div class="pv-card">
           <h3>💾 نسخه پشتیبان</h3>
           <button data-tool="backup">ساختن پشتیبان الان</button>
@@ -258,8 +311,8 @@
   </div>
 
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js?v=5"></script>
-  <script src="/static/renderer.js?v=5"></script>
-  <script src="/static/tools.js?v=5"></script>
+  <script src="/static/prevention.js?v=7"></script>
+  <script src="/static/renderer.js?v=7"></script>
+  <script src="/static/tools.js?v=7"></script>
 </body>
 </html>

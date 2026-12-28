@@ -213,14 +213,15 @@
 
   function switchView(view) {
     document.body.dataset.view = view;
-    ['home', 'chat', 'prevention', 'calendar', 'tools'].forEach((v) => {
+    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings'].forEach((v) => {
       const el = document.getElementById(`view-${v}`);
       if (el) el.classList.toggle('hidden', v !== view);
       const nav = document.getElementById(`nav-${v}`);
       if (nav) nav.classList.toggle('active', v === view);
     });
     if (view === 'calendar') renderCalendar();
-    if (view === 'tools') { fillDocSelectors(); listBackups(); loadOnline(); }
+    if (view === 'tools') { fillDocSelectors(); }
+    if (view === 'settings') { listBackups(); loadOnline(); }
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
@@ -231,7 +232,7 @@
     $('auth-password').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') login();
     });
-    ['chat', 'prevention', 'calendar', 'tools'].forEach((v) => {
+    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings'].forEach((v) => {
       const nav = $(`nav-${v}`);
       if (nav) nav.addEventListener('click', () => switchView(v), true);
     });
