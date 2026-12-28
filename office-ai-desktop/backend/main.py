@@ -22,6 +22,7 @@ import sys
 import sqlite3
 import zipfile
 import threading
+import time
 import urllib.request
 from collections import Counter
 from datetime import datetime
@@ -37,7 +38,7 @@ import crypto_vault
 import license as license_mod
 import prevention
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 
 # Ollama lives on THIS machine (loopback). Never route it through a
@@ -50,6 +51,100 @@ _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 def _ollama_open(req, timeout):
     return _LOCAL_OPENER.open(req, timeout=timeout)
+
+# ------------------------------------------------- self-healing AI engine
+# The app owns its brain now: it wakes Ollama up by itself, calls
+# whichever model is actually installed, and can heal itself from the
+# chat screen (POST /api/system/fix-ai). The user never has to open
+# Ollama by hand or hunt for status lines.
+
+def _ollama_tags() -> tuple[bool, list[str]]:
+    try:
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/tags")
+        with _ollama_open(req, timeout=3) as resp:
+            tags = json.loads(resp.read().decode("utf-8"))
+        return True, [x.get("name", "") for x in tags.get("models", [])]
+    except Exception:
+        return False, []
+
+
+def _pick_model(names: list[str]) -> str:
+    """Configured model when installed, else the installed one."""
+    return OLLAMA_MODEL if OLLAMA_MODEL in names else \
+        (names[0] if names else OLLAMA_MODEL)
+
+
+_model_cache = {"ts": 0.0, "name": ""}
+
+
+def effective_model() -> str:
+    now = time.time()
+    if _model_cache["name"] and now - _model_cache["ts"] < 20:
+        return _model_cache["name"]
+    ok, names = _ollama_tags()
+    name = _pick_model(names) if ok else OLLAMA_MODEL
+    _model_cache.update(ts=now, name=name)
+    return name
+
+
+def _find_ollama_exe() -> str | None:
+    env = os.environ.get("OLLAMA_EXE")
+    if env and Path(env).exists():
+        return env
+    found = shutil.which("ollama")
+    if found:
+        return found
+    candidates = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(Path(local) / "Programs" / "Ollama" / "ollama.exe")
+    pf = os.environ.get("ProgramFiles")
+    if pf:
+        candidates.append(Path(pf) / "Ollama" / "ollama.exe")
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return None
+
+
+_ollama_lock = threading.Lock()
+
+
+def ensure_ollama(max_wait_s: float = 0.0) -> dict:
+    """Wake Ollama up if it is asleep. Starts the installed `ollama
+    serve` detached and (optionally) waits until it answers."""
+    ok, _ = _ollama_tags()
+    if ok:
+        return {"ok": True, "started": False}
+    exe = _find_ollama_exe()
+    if not exe:
+        return {"ok": False, "started": False, "reason": "not_installed"}
+    with _ollama_lock:
+        ok, _ = _ollama_tags()
+        if ok:
+            return {"ok": True, "started": False}
+        try:
+            import subprocess
+            env = dict(os.environ)
+            env["OLLAMA_HOST"] = OLLAMA_URL.split("://", 1)[-1]
+            flags = 0
+            if os.name == "nt":
+                flags = (subprocess.DETACHED_PROCESS
+                         | subprocess.CREATE_NEW_PROCESS_GROUP)
+            subprocess.Popen([exe, "serve"], env=env,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             creationflags=flags, close_fds=True)
+        except Exception:
+            return {"ok": False, "started": False, "reason": "launch_failed"}
+    deadline = time.time() + max(0.0, max_wait_s)
+    while True:
+        ok, _ = _ollama_tags()
+        if ok:
+            return {"ok": True, "started": True}
+        if time.time() >= deadline:
+            return {"ok": False, "started": True, "reason": "still_starting"}
+        time.sleep(1.5)
 
 def _total_ram_gb() -> float:
     """Total physical RAM in GB (Windows via GlobalMemoryStatusEx)."""
@@ -442,16 +537,13 @@ def cloud_free_answer(cfg: dict, messages: list[dict]) -> str | None:
 
 # ------------------------------------------------------------------ LLM
 def ollama_status() -> dict:
-    try:
-        req = urllib.request.Request(f"{OLLAMA_URL}/api/tags")
-        with _ollama_open(req, timeout=3) as resp:
-            tags = json.loads(resp.read().decode("utf-8"))
-        names = [m.get("name", "") for m in tags.get("models", [])]
-        return {"available": True, "model": OLLAMA_MODEL,
-                "model_present": OLLAMA_MODEL in names, "models": names}
-    except Exception:
+    ok, names = _ollama_tags()
+    if not ok:
         return {"available": False, "model": OLLAMA_MODEL,
                 "model_present": False, "models": []}
+    return {"available": True, "model": _pick_model(names),
+            "model_present": bool(names), "models": names,
+            "configured_model": OLLAMA_MODEL}
 
 
 def llm_answer(query: str, sources: list[dict]) -> str | None:
@@ -465,7 +557,7 @@ def llm_answer(query: str, sources: list[dict]) -> str | None:
          "شماره صفحه را ذکر کن. به فارسی پاسخ بده. هیچ تاریخ یا مبلغی را حدس نزن."},
         {"role": "user", "content": f"منابع:\n{context}\n\nپرسش: {query}"},
     ]
-    payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
+    payload = json.dumps({"model": effective_model(), "messages": messages,
                           "stream": False,
                           "options": {"num_ctx": NUM_CTX, "temperature": 0.7}}
                          ).encode("utf-8")
@@ -481,7 +573,7 @@ def llm_answer(query: str, sources: list[dict]) -> str | None:
 
 def llm_free_answer(messages: list[dict]) -> str | None:
     """Free (non-document) chat with the local model via Ollama."""
-    payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
+    payload = json.dumps({"model": effective_model(), "messages": messages,
                           "stream": False,
                           "options": {"num_ctx": NUM_CTX, "temperature": 0.7}}
                          ).encode("utf-8")
@@ -577,7 +669,8 @@ LICENSE_OPEN_PATHS = {"/api/health", "/api/license/status",
                       "/api/license/activate",
                       "/api/activation/online-info",
                       "/api/activation/request-online",
-                      "/api/activation/online-status"}
+                      "/api/activation/online-status",
+                      "/api/system/fix-ai"}
 
 
 @app.middleware("http")
@@ -865,6 +958,29 @@ def _ping_seller_server() -> None:
         _server_json("POST", f"{url}/api/ping", payload, timeout=4.0)
     except Exception:
         pass
+
+
+@app.post("/api/system/fix-ai")
+def fix_ai():
+    """One-click self-heal from inside the app: wake the local AI
+    engine and answer in plain words. Touches no documents."""
+    result = ensure_ollama(max_wait_s=45)
+    status = ollama_status()
+    ready = status["available"] and status["model_present"]
+    if ready:
+        msg = "موتور هوش مصنوعی آماده است؛ دوباره سؤالتان را بپرسید."
+    elif result.get("reason") == "not_installed":
+        msg = ("موتور هوش مصنوعی (Ollama) روی این رایانه نصب نیست؛ "
+               "از فروشنده بخواهید آن را نصب کند.")
+    elif status["available"]:
+        msg = ("Ollama روشن است اما هیچ مدلی نصب نیست؛ "
+               "از فروشنده بخواهید مدل را نصب کند.")
+    else:
+        msg = ("موتور در حال روشن شدن است؛ یک دقیقه صبر کنید و "
+               "دوباره امتحان کنید.")
+    _audit(None, "ai_fix", "روشن کردن خودکار موتور هوش مصنوعی")
+    return {"ok": ready, "started": result.get("started", False),
+            "ollama": status, "message": msg}
 
 
 class CaseIn(BaseModel):
@@ -1432,7 +1548,7 @@ def chat_stream(body: ChatIn):
                 f"[منبع: {s['filename']}، صفحه {s['page']}]\n{s['text']}"
                 for s in sources)
             payload = json.dumps({
-                "model": OLLAMA_MODEL, "stream": True,
+                "model": effective_model(), "stream": True,
                 "messages": [
                     {"role": "system", "content":
                      "تو دستیار اسناد حقوقی هستی. فقط و فقط بر اساس منابع زیر "
@@ -1799,7 +1915,7 @@ def _llm_summarize(text: str) -> str | None:
                                       "خلاصه کن. فقط از متن سند استفاده کن."},
         {"role": "user", "content": text[:6000]},
     ]
-    payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
+    payload = json.dumps({"model": effective_model(), "messages": messages,
                           "stream": False,
                           "options": {"num_ctx": NUM_CTX, "temperature": 0.3}}
                          ).encode("utf-8")
@@ -2018,6 +2134,7 @@ def _startup():
     except Exception:
         pass  # backup must never block startup
     threading.Thread(target=_ping_seller_server, daemon=True).start()
+    threading.Thread(target=lambda: ensure_ollama(60), daemon=True).start()
 
 
 if __name__ == "__main__":

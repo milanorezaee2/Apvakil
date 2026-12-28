@@ -646,7 +646,7 @@
       fcHistory.push({ role: 'user', content: q }, { role: 'assistant', content: r.reply });
       if (pending) { pending.span.textContent = r.reply; pending.setMode(r.mode); }
     } catch (e) {
-      if (pending) pending.span.textContent = `نشد: ${e.message} — اگر مدل آفلاین خاموش است، دکمه «آنلاین» را بزنید یا Ollama را روشن کنید.`;
+      if (pending) pending.span.textContent = `نشد: ${e.message} — دکمه «🔧 درست کردن خودکار موتور» در بالای همین صفحه را بزنید.`;
     }
   }
 
@@ -747,11 +747,22 @@
     } catch (e) { toast(e.message); }
   }
 
+  async function fixAi() {
+    toast('دارم موتور را بررسی و روشن می‌کنم…');
+    try {
+      const r = await api('/api/system/fix-ai', { method: 'POST' });
+      toast(r.message);
+      refreshHealth();
+    } catch (e) { toast('نشد؛ برنامه را ببندید و دوباره باز کنید.'); }
+  }
+
   // -------------------------------------------------------------------- boot
   document.addEventListener('DOMContentLoaded', async () => {
     $('btn-activate').onclick = activateLicense;
     const oaBtn = $('btn-online-activate');
     if (oaBtn) oaBtn.onclick = requestOnlineActivation;
+    const fixBtn = $('btn-fix-ai');
+    if (fixBtn) fixBtn.onclick = fixAi;
     $('btn-copy-machine').onclick = async () => {
       try { await navigator.clipboard.writeText($('machine-code').textContent); toast('کد رایانه کپی شد.'); } catch (e) {}
     };
