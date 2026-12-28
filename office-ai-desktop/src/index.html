@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>سندیار — دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css?v=8">
+<link rel="stylesheet" href="/static/styles.css?v=9">
 </head>
 <body data-view="home">
   <!-- Frameless title bar -->
@@ -127,6 +127,9 @@
               <summary>➕ پرونده جدید بساز</summary>
               <input id="new-case-title" placeholder="عنوان پرونده (مثلاً قرارداد آقای رضایی)">
               <input id="new-case-client" placeholder="نام موکل / مشتری">
+              <input id="new-case-phone" placeholder="شماره تماس موکل (اختیاری)">
+              <input id="new-case-nid" placeholder="کد ملی موکل (اختیاری)">
+              <input id="new-case-number" placeholder="شماره پرونده (اختیاری)">
               <button id="btn-new-case" class="primary block">ساخت پرونده</button>
             </details>
 
@@ -135,7 +138,23 @@
           </div>
 
           <div class="cases-col grow">
-            <h3 class="panel-sub first">📄 اسناد پرونده انتخاب‌شده</h3>
+            <div class="client-card" id="client-card">
+              <h3>👤 اطلاعات موکل و پرونده</h3>
+              <input id="ci-client" placeholder="نام موکل / مشتری">
+              <div class="ci-grid">
+                <input id="ci-phone" placeholder="شماره تماس">
+                <input id="ci-nid" placeholder="کد ملی">
+                <input id="ci-number" placeholder="شماره پرونده">
+                <select id="ci-status">
+                  <option value="active">در جریان</option>
+                  <option value="closed">مختومه</option>
+                  <option value="archived">بایگانی‌شده</option>
+                </select>
+              </div>
+              <input id="ci-notes" placeholder="یادداشت (اختیاری)">
+              <button id="btn-save-client" class="primary block">💾 ذخیره اطلاعات موکل</button>
+            </div>
+            <h3 class="panel-sub">📄 اسناد پرونده انتخاب‌شده</h3>
             <div id="drop-zone">
               <div class="dz-icon">⬆</div>
               فایل را اینجا رها کنید یا کلیک کنید
@@ -313,8 +332,8 @@
   </div>
 
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js?v=8"></script>
-  <script src="/static/renderer.js?v=8"></script>
-  <script src="/static/tools.js?v=8"></script>
+  <script src="/static/prevention.js?v=9"></script>
+  <script src="/static/renderer.js?v=9"></script>
+  <script src="/static/tools.js?v=9"></script>
 </body>
 </html>

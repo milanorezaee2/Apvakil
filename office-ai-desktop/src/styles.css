@@ -259,6 +259,16 @@ input:focus, select:focus { outline: none; border-color: var(--blue); box-shadow
 }
 .send-btn:hover { background: var(--blue-dark); }
 
+.client-card {
+  background: #fff; border: 1px solid var(--line); border-radius: 18px;
+  padding: 18px; box-shadow: var(--shadow); margin-bottom: 22px;
+}
+.client-card h3 { margin: 0 0 12px; font-size: 17px; }
+.ci-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.chip.st-active { background: #dcfce7; color: var(--ok); }
+.chip.st-closed { background: #e2e8f0; color: #475569; }
+.chip.st-archived { background: #fef3c7; color: #92400e; }
+
 /* ---------- free chat ---------- */
 #freechat-messages {
   flex: 1; overflow-y: auto; min-height: 0; max-width: 880px; margin: 0 auto;

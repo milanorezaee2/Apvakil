@@ -5,6 +5,8 @@
   const fa = window.PreventionView.faNum;
   let session = { baseUrl: '', token: '' };
   let currentCaseId = null;
+  let casesById = new Map();
+  const CASE_STATUS = { active: 'در جریان', closed: 'مختومه', archived: 'بایگانی‌شده' };
   let currentView = 'chat';
 
   async function initSession() {
@@ -68,6 +70,7 @@
   // ----------------------------------------------------------------- cases
   async function loadCases() {
     const cases = await api('/api/cases');
+    casesById = new Map(cases.map((c) => [c.id, c]));
     const list = $('cases-list');
     list.innerHTML = '';
     const select = $('toolbar-case');
@@ -78,7 +81,11 @@
       const dateStr = c.created_at
         ? new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium' }).format(new Date(c.created_at))
         : '';
-      li.innerHTML = `<span>${c.title}<br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند${dateStr ? ` — ${dateStr}` : ''}</span></span>`;
+      const st = CASE_STATUS[c.status] || CASE_STATUS.active;
+      const stCls = c.status === 'closed' ? 'st-closed' : c.status === 'archived' ? 'st-archived' : 'st-active';
+      const extra = [c.case_number ? `ش.پ ${c.case_number}` : '', c.client_phone || '', dateStr]
+        .filter(Boolean).join(' — ');
+      li.innerHTML = `<span>${c.title} <span class="chip ${stCls}">${st}</span><br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند${extra ? ` — ${extra}` : ''}</span></span>`;
       const del = document.createElement('button');
       del.className = 'del'; del.textContent = '🗑';
       del.title = 'حذف پرونده';
@@ -113,10 +120,42 @@
       : 'پرونده انتخاب‌شده: —';
     await loadCases();
     await loadDocuments();
+    fillClientForm(id);
     await loadChatHistory();
     if (id) await refreshPreventionBadge();
     else $('alert-badge').classList.add('hidden');
     if (currentView === 'prevention') await showPrevention();
+  }
+
+  function fillClientForm(id) {
+    const c = id ? casesById.get(id) : null;
+    const set = (elId, v) => { const n = $(elId); if (n) n.value = v || ''; };
+    set('ci-client', c && c.client);
+    set('ci-phone', c && c.client_phone);
+    set('ci-nid', c && c.client_national_id);
+    set('ci-number', c && c.case_number);
+    set('ci-notes', c && c.notes);
+    const st = $('ci-status');
+    if (st) st.value = (c && c.status) || 'active';
+  }
+
+  async function saveClientInfo() {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+    try {
+      await api(`/api/cases/${currentCaseId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          client: $('ci-client').value.trim(),
+          client_phone: $('ci-phone').value.trim(),
+          client_national_id: $('ci-nid').value.trim(),
+          case_number: $('ci-number').value.trim(),
+          status: $('ci-status').value,
+          notes: $('ci-notes').value.trim(),
+        }),
+      });
+      await loadCases();
+      toast('اطلاعات موکل ذخیره شد.');
+    } catch (e) { toast(e.message); }
   }
 
   async function createCase() {
@@ -124,9 +163,15 @@
     if (!title) return toast('عنوان پرونده را وارد کنید.');
     const c = await api('/api/cases', {
       method: 'POST',
-      body: JSON.stringify({ title, client: $('new-case-client').value.trim() }),
+      body: JSON.stringify({
+        title, client: $('new-case-client').value.trim(),
+        client_phone: $('new-case-phone').value.trim(),
+        client_national_id: $('new-case-nid').value.trim(),
+        case_number: $('new-case-number').value.trim(),
+      }),
     });
-    $('new-case-title').value = ''; $('new-case-client').value = '';
+    ['new-case-title', 'new-case-client', 'new-case-phone', 'new-case-nid',
+     'new-case-number'].forEach((i) => { $(i).value = ''; });
     await selectCase(c.id);
     toast('پرونده ساخته شد.');
   }
@@ -614,6 +659,8 @@
     bindWindowControls();
     bindUpload();
     $('btn-new-case').onclick = createCase;
+    const saveClientBtn = $('btn-save-client');
+    if (saveClientBtn) saveClientBtn.onclick = saveClientInfo;
     $('btn-create-sample').onclick = createSample;
     $('toolbar-case').onchange = (e) =>
       selectCase(e.target.value ? Number(e.target.value) : null);

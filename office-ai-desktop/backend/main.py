@@ -149,6 +149,15 @@ def init_storage() -> None:
         if "online_allowed" not in cols:
             c.execute("ALTER TABLE cases ADD COLUMN online_allowed "
                       "INTEGER DEFAULT 0")
+        for col, ddl in (
+            ("client_phone", "TEXT DEFAULT ''"),
+            ("client_national_id", "TEXT DEFAULT ''"),
+            ("case_number", "TEXT DEFAULT ''"),
+            ("status", "TEXT DEFAULT 'active'"),
+            ("notes", "TEXT DEFAULT ''"),
+        ):
+            if col not in cols:
+                c.execute(f"ALTER TABLE cases ADD COLUMN {col} {ddl}")
 
 
 def touch_case(c: sqlite3.Connection, case_id: int) -> None:
@@ -676,6 +685,18 @@ def license_activate(body: ActivateIn):
 class CaseIn(BaseModel):
     title: str
     client: str = ""
+    client_phone: str = ""
+    client_national_id: str = ""
+    case_number: str = ""
+
+
+class CaseUpdate(BaseModel):
+    client: str = ""
+    client_phone: str = ""
+    client_national_id: str = ""
+    case_number: str = ""
+    status: str = "active"
+    notes: str = ""
 
 
 class ChatIn(BaseModel):
@@ -737,9 +758,33 @@ def list_cases():
 def create_case(body: CaseIn):
     now = datetime.now().isoformat(timespec="seconds")
     with conn() as c:
-        cur = c.execute("INSERT INTO cases(title,client,created_at,updated_at) "
-                        "VALUES(?,?,?,?)", (body.title, body.client, now, now))
+        cur = c.execute(
+            "INSERT INTO cases(title,client,client_phone,client_national_id,"
+            "case_number,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+            (body.title, body.client, body.client_phone,
+             body.client_national_id, body.case_number, now, now))
         return {"id": cur.lastrowid, "title": body.title, "client": body.client}
+
+
+@app.patch("/api/cases/{case_id}")
+def update_case(case_id: int, body: CaseUpdate):
+    """Edit the client/case record (phone, national id, case number,
+    status, notes). Route only validates; values stored as given."""
+    if body.status not in ("active", "closed", "archived"):
+        raise HTTPException(400, "وضعیت نامعتبر است.")
+    now = datetime.now().isoformat(timespec="seconds")
+    with conn() as c:
+        row = c.execute("SELECT id FROM cases WHERE id=?",
+                        (case_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "پرونده پیدا نشد.")
+        c.execute(
+            "UPDATE cases SET client=?, client_phone=?, client_national_id=?, "
+            "case_number=?, status=?, notes=?, updated_at=? WHERE id=?",
+            (body.client, body.client_phone, body.client_national_id,
+             body.case_number, body.status, body.notes, now, case_id))
+        _audit(case_id, "case_updated", db=c)
+    return {"updated": True}
 
 
 @app.delete("/api/cases/{case_id}")
