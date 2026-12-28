@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مدیریت فروش سندیار</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Tahoma, 'Segoe UI', sans-serif; background: #eef3f1;
+         color: #17312a; margin: 0; font-size: 16px; line-height: 1.7; }
+  header { background: #0d6e5f; color: #fff; padding: 16px 20px; }
+  header h1 { margin: 0; font-size: 23px; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px 12px 60px; }
+  .cards { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .stat { background: #fff; border-radius: 12px; padding: 10px 16px; flex: 1;
+          min-width: 140px; box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+  .stat b { font-size: 21px; display: block; }
+  .stat span { color: #5b7269; font-size: 13px; }
+  .card { background: #fff; border-radius: 14px; padding: 16px;
+          box-shadow: 0 2px 10px rgba(0,0,0,.06); margin-bottom: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 18px; }
+  input, select { padding: 9px; border: 1.5px solid #c8d8d2; border-radius: 9px;
+          font: inherit; font-size: 14px; background: #fbfdfc; }
+  button { font: inherit; border: 0; border-radius: 9px; padding: 8px 14px;
+           cursor: pointer; background: #0d6e5f; color: #fff; font-size: 14px; }
+  button.soft { background: #e7f0ec; color: #0d6e5f; }
+  button.danger { background: #fdeceb; color: #b3261e; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 8px 6px; border-bottom: 1px solid #e3efeb; text-align: right;
+           vertical-align: top; }
+  th { color: #41655a; font-weight: normal; border-bottom: 2px solid #c8d8d2; }
+  .chip { display: inline-block; border-radius: 999px; padding: 0 9px;
+          font-size: 12px; background: #e7f0ec; color: #0d6e5f; }
+  .chip.pend { background: #fdf0e3; color: #a05a00; }
+  .chip.ok { background: #0d6e5f; color: #fff; }
+  .chip.no { background: #fdeceb; color: #b3261e; }
+  .keybox { direction: ltr; font-family: Consolas, monospace; font-size: 12px;
+            word-break: break-all; background: #17312a; color: #d9ffe9;
+            border-radius: 8px; padding: 6px 8px; margin-top: 4px; }
+  .warn { background: #fdf0e3; border: 1.5px solid #f0c48a; color: #7a4a00;
+          border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; }
+  .hidden { display: none; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .muted { color: #5b7269; font-size: 13px; }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+           background: #17312a; color: #fff; padding: 9px 20px; border-radius: 999px;
+           opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 9; }
+  #toast.show { opacity: 1; }
+  #login-box { max-width: 380px; margin: 60px auto; }
+</style>
+</head>
+<body>
+<header><h1>🗂️ مدیریت فروش سندیار</h1></header>
+<main>
+  <div id="login-box" class="card hidden">
+    <h2>ورود فروشنده</h2>
+    <input id="pw" type="password" placeholder="رمز مدیریت" style="width:100%;">
+    <button id="btn-login" style="width:100%; margin-top:10px;">ورود</button>
+    <p id="login-err" class="muted"></p>
+  </div>
+
+  <div id="dash" class="hidden">
+    <div id="secret-warn" class="warn hidden">
+      ⚠️ «رمز لایسنس» تنظیم نشده؛ تا وقتی آن را در تنظیمات زیر ننویسی، دکمه تأیید کار نمی‌کند.
+      این رمز همان نوشته داخل فایل <span dir="ltr">backend\license_secret.py</span> در کامپیوتر توست.
+    </div>
+    <div class="cards">
+      <div class="stat"><b id="t-installs">۰</b><span>نصب</span></div>
+      <div class="stat"><b id="t-pending">۰</b><span>در انتظار تأیید</span></div>
+      <div class="stat"><b id="t-approved">۰</b><span>فعال‌شده</span></div>
+      <div class="stat"><b id="t-paid">۰</b><span>جمع پول ثبت‌شده (تومان)</span></div>
+    </div>
+
+    <section class="card">
+      <h2>⚙️ تنظیمات</h2>
+      <div class="row">
+        <input id="set-version" dir="ltr" placeholder="آخرین نسخه، مثل 1.2.0" style="flex:1;">
+        <input id="set-url" dir="ltr" placeholder="لینک دانلود فایل نصب جدید" style="flex:2;">
+        <input id="set-secret" type="password" dir="ltr" placeholder="رمز لایسنس (license_secret)" style="flex:2;">
+        <button id="btn-settings">ذخیره</button>
+      </div>
+      <p class="muted">وقتی نسخه تازه منتشر کردی، شماره‌اش و لینک دانلودش را اینجا بنویس؛ برنامه‌های مشتری‌ها خودشان خبردار می‌شوند.</p>
+    </section>
+
+    <section class="card">
+      <h2>👥 نصب‌ها و درخواست‌های فعال‌سازی
+        <button class="soft" id="btn-refresh" style="float:left;">🔄 تازه‌سازی</button></h2>
+      <div style="overflow-x:auto;">
+      <table>
+        <thead><tr><th>مشتری</th><th>کامپیوتر / نسخه</th><th>وضعیت</th>
+        <th>پول و یادداشت</th><th>کار</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      </div>
+      <p id="empty" class="muted hidden">هنوز هیچ نصبی ثبت نشده.</p>
+    </section>
+  </div>
+</main>
+<div id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const faNum = (n) => Number(n || 0).toLocaleString('fa-IR');
+function toast(m) { const t = $('toast'); t.textContent = m;
+  t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2400); }
+function esc(s) { const d = document.createElement('div');
+  d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body) } : {});
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(); throw new Error('login'); }
+  if (!r.ok) throw new Error(d.error || 'خطا');
+  return d;
+}
+function showLogin() { $('dash').classList.add('hidden');
+  $('login-box').classList.remove('hidden'); }
+let S = null;
+function render() {
+  $('t-installs').textContent = faNum(S.totals.installs);
+  $('t-pending').textContent = faNum(S.totals.pending);
+  $('t-approved').textContent = faNum(S.totals.approved);
+  $('t-paid').textContent = faNum(S.totals.paid);
+  $('secret-warn').classList.toggle('hidden', !S.secret_is_default);
+  if (document.activeElement !== $('set-version')) $('set-version').value = S.latest_version || '';
+  if (document.activeElement !== $('set-url')) $('set-url').value = S.download_url || '';
+  $('empty').classList.toggle('hidden', S.installs.length > 0);
+  $('rows').innerHTML = S.installs.map(r => {
+    const chip = r.status === 'approved' ? '<span class="chip ok">فعال ✅</span>'
+      : r.status === 'denied' ? '<span class="chip no">رد شده</span>'
+      : '<span class="chip pend">در انتظار ⏳</span>';
+    const old = S.latest_version && r.app_version && r.app_version !== S.latest_version;
+    return `<tr>
+      <td><b>${esc(r.name || '—')}</b><br><span class="muted">${esc(r.phone || '')}</span>
+        <br><span class="muted">${esc(r.first_seen || '')} ← ${esc(r.last_seen || '')}</span></td>
+      <td><span dir="ltr">${esc(r.machine_code)}</span>
+        <br><span class="muted">نسخه ${esc(r.app_version || '?')}${old ? ' · 📦 قدیمی' : ''} · ${esc(r.app_state || '')} ${esc(r.plan || '')}</span>
+        ${r.license_key ? `<div class="keybox">${esc(r.license_key)}</div>` : ''}</td>
+      <td>${chip}<br><span class="muted">${r.license_days ? faNum(r.license_days) + ' روزه' : (r.status === 'approved' ? 'دائمی' : '')}</span></td>
+      <td><input id="amt-${r.id}" inputmode="numeric" value="${r.paid_amount || ''}" placeholder="تومان" style="width:110px;">
+        <input id="note-${r.id}" value="${esc(r.paid_note || '')}" placeholder="یادداشت" style="width:120px;">
+        <button class="soft" onclick="pay(${r.id})">ثبت</button></td>
+      <td><div class="row">
+        <select id="plan-${r.id}"><option value="pro">حرفه‌ای</option><option value="standard">معمولی</option></select>
+        <input id="days-${r.id}" inputmode="numeric" placeholder="روز (خالی=دائمی)" style="width:110px;">
+        <button onclick="approve(${r.id})">✅ تأیید و ساخت کد</button>
+        <button class="danger" onclick="deny(${r.id})">رد</button></div></td>
+    </tr>`;
+  }).join('');
+}
+async function load() { try { S = await api('/api/admin/state');
+  $('login-box').classList.add('hidden'); $('dash').classList.remove('hidden');
+  render(); } catch (e) { if (e.message !== 'login') toast(e.message); } }
+$('btn-login').onclick = async () => {
+  const r = await fetch('/login', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: $('pw').value }) });
+  if (r.ok) { load(); } else { $('login-err').textContent = 'رمز اشتباه است.'; }
+};
+$('btn-refresh').onclick = load;
+window.approve = async (id) => { try {
+  const r = await api('/api/admin/approve', { id,
+    plan: $('plan-' + id).value, days: $('days-' + id).value || null });
+  toast('فعال شد؛ کد برای مشتری رفت ✅'); load();
+} catch (e) { toast(e.message); } };
+window.deny = async (id) => { if (!confirm('رد شود؟')) return;
+  await api('/api/admin/deny', { id }); load(); };
+window.pay = async (id) => { await api('/api/admin/payment', { id,
+  paid_amount: $('amt-' + id).value, paid_note: $('note-' + id).value });
+  toast('ثبت شد ✅'); load(); };
+$('btn-settings').onclick = async () => {
+  const body = { latest_version: $('set-version').value,
+                 download_url: $('set-url').value };
+  if ($('set-secret').value) body.license_secret = $('set-secret').value;
+  await api('/api/admin/settings', body);
+  $('set-secret').value = ''; toast('ذخیره شد ✅'); load();
+};
+load();
+</script>
+</body>
+</html>

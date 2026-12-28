@@ -18,10 +18,19 @@ Write-Host "==> Installing Python dependencies + PyInstaller" -ForegroundColor C
 python -m pip install -r backend\requirements.txt pyinstaller
 
 Write-Host "==> Building backend (PyInstaller --onefile)" -ForegroundColor Cyan
+# Optional: if backend\server_url.txt exists (one line: the seller server
+# address), bake it into the app so customers need zero configuration for
+# online activation / update news. No file = fully offline manual keys.
+$addData = @()
+if (Test-Path backend\server_url.txt) {
+  $addData = @("--add-data", "backend\server_url.txt;.")
+  Write-Host "Including seller server address from backend\server_url.txt" -ForegroundColor Cyan
+}
 python -m PyInstaller --noconfirm --onefile --name office-backend `
   --collect-all uvicorn `
   --hidden-import pypdf --hidden-import docx --hidden-import openpyxl `
   --hidden-import jdatetime `
+  @addData `
   backend\main.py
 
 Write-Host "==> Normalizing backend output into backend-dist\office-backend" -ForegroundColor Cyan

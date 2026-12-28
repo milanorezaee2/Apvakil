@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import socket
+import sys
 import sqlite3
 import zipfile
 import threading
@@ -36,7 +37,7 @@ import crypto_vault
 import license as license_mod
 import prevention
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 
 def _total_ram_gb() -> float:
@@ -562,7 +563,10 @@ app = FastAPI(title="Office AI Assistant", version=APP_VERSION)
 
 
 LICENSE_OPEN_PATHS = {"/api/health", "/api/license/status",
-                      "/api/license/activate"}
+                      "/api/license/activate",
+                      "/api/activation/online-info",
+                      "/api/activation/request-online",
+                      "/api/activation/online-status"}
 
 
 @app.middleware("http")
@@ -682,6 +686,174 @@ def license_activate(body: ActivateIn):
         raise HTTPException(400, result["error"])
     _audit(None, "license_activated", "برنامه با کد فعال‌سازی باز شد")
     return result["status"]
+
+# --------------------------------------- seller server (opt-in, tiny pings)
+# The app can tell the seller's server ONLY: machine code, office name,
+# phone given at activation, app version, license state. Never documents,
+# cases, questions or file names. With no server configured the app is
+# exactly as before: fully offline, manual OA2 keys.
+
+def _default_server_url() -> str:
+    env = os.environ.get("SANADYAR_SERVER_URL", "").strip()
+    if env:
+        return env.rstrip("/")
+    roots = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    roots.append(Path(__file__).resolve().parent)
+    for root in roots:
+        f = root / "server_url.txt"
+        if f.exists():
+            try:
+                return f.read_text(encoding="utf-8").strip().splitlines()[0] \
+                    .strip().rstrip("/")
+            except Exception:
+                pass
+    return ""
+
+
+def server_url(c: sqlite3.Connection) -> str:
+    return (_setting(c, "server_url") or _default_server_url()).rstrip("/")
+
+
+def _client_token(c: sqlite3.Connection) -> str:
+    tok = _setting(c, "client_token")
+    if not tok:
+        import uuid as _uuid
+        tok = _uuid.uuid4().hex
+        c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES"
+                  "('client_token', ?)", (tok,))
+        c.commit()
+    return tok
+
+
+def _server_json(method: str, url: str, payload: dict | None = None,
+                 timeout: float = 5.0) -> dict | None:
+    try:
+        data = json.dumps(payload).encode("utf-8") if payload is not None \
+            else None
+        req = urllib.request.Request(
+            url, data=data, method=method,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+class OnlineActivateIn(BaseModel):
+    name: str = ""
+    phone: str = ""
+
+
+@app.get("/api/activation/online-info")
+def activation_online_info():
+    with conn() as c:
+        return {"available": bool(server_url(c)),
+                "requested": _setting(c, "activation_requested") == "1",
+                "office_name": _setting(c, "office_name"),
+                "office_phone": _setting(c, "office_phone")}
+
+
+@app.post("/api/activation/request-online")
+def activation_request_online(body: OnlineActivateIn):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "نام شما یا نام دفتر را بنویسید.")
+    with conn() as c:
+        url = server_url(c)
+        if not url:
+            raise HTTPException(400, "سرور فروشنده تنظیم نشده است؛ از کد دستی"
+                                     " استفاده کنید.")
+        for k, v in (("office_name", name), ("office_phone", body.phone.strip()),
+                     ("activation_requested", "1")):
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES"
+                      "(?, ?)", (k, v))
+        c.commit()
+        payload = {"machine_code": license_mod.machine_code(), "name": name,
+                   "phone": body.phone.strip(), "app_version": APP_VERSION,
+                   "client_token": _client_token(c)}
+    res = _server_json("POST", f"{url}/api/register", payload)
+    if res is None:
+        raise HTTPException(503, "سرور فروشنده الان جواب نمی‌دهد؛ اینترنت را"
+                                 " وصل کنید و دوباره بزنید، یا از کد دستی"
+                                 " استفاده کنید.")
+    _audit(None, "activation_requested", "درخواست فعال‌سازی اینترنتی فرستاده شد")
+    return {"ok": True, "status": res.get("status", "pending")}
+
+
+@app.get("/api/activation/online-status")
+def activation_online_status():
+    with conn() as c:
+        url = server_url(c)
+        if not url:
+            return {"available": False}
+        token = _client_token(c)
+        machine = license_mod.machine_code()
+    from urllib.parse import quote
+    res = _server_json(
+        "GET", f"{url}/api/activation/status?machine={quote(machine)}"
+               f"&token={quote(token)}")
+    if res is None:
+        return {"available": True, "status": "unreachable"}
+    if res.get("status") == "approved" and res.get("key"):
+        with conn() as c:
+            result = license_mod.activate(c, res["key"])
+        if result["ok"]:
+            _audit(None, "license_activated",
+                   "برنامه با فعال‌سازی اینترنتی باز شد")
+            return {"available": True, "status": "approved",
+                    "license": result["status"]}
+    return {"available": True, "status": res.get("status", "unknown")}
+
+
+class ServerCfgIn(BaseModel):
+    server_url: str = ""
+    office_name: str = ""
+    office_phone: str = ""
+
+
+@app.get("/api/settings/server")
+def settings_server_get():
+    with conn() as c:
+        return {"server_url": server_url(c),
+                "bundled": bool(_default_server_url()),
+                "office_name": _setting(c, "office_name"),
+                "office_phone": _setting(c, "office_phone")}
+
+
+@app.post("/api/settings/server")
+def settings_server_set(body: ServerCfgIn):
+    with conn() as c:
+        for k, v in (("server_url", body.server_url.strip().rstrip("/")),
+                     ("office_name", body.office_name.strip()),
+                     ("office_phone", body.office_phone.strip())):
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES"
+                      "(?, ?)", (k, v))
+        c.commit()
+    _audit(None, "server_settings", "تنظیمات سرور فروشنده عوض شد")
+    with conn() as c:
+        return {"server_url": server_url(c)}
+
+
+def _ping_seller_server() -> None:
+    """One tiny hello at startup (best-effort, never blocks, no content)."""
+    try:
+        with conn() as c:
+            url = server_url(c)
+            if not url:
+                return
+            st = license_mod.status(c)
+            payload = {"machine_code": st["machine_code"],
+                       "app_version": APP_VERSION, "state": st["state"],
+                       "plan": st.get("plan") or "",
+                       "office_name": _setting(c, "office_name"),
+                       "phone": _setting(c, "office_phone"),
+                       "client_token": _client_token(c)}
+        _server_json("POST", f"{url}/api/ping", payload, timeout=4.0)
+    except Exception:
+        pass
 
 
 class CaseIn(BaseModel):
@@ -1779,8 +1951,24 @@ def backup_download(name: str):
 @app.get("/api/system/update-check")
 def update_check():
     with conn() as c:
+        seller = server_url(c)
         row = c.execute("SELECT value FROM settings WHERE key='update_feed_url'"
                         ).fetchone()
+    if seller:
+        feed = _server_json("GET", f"{seller}/api/version", timeout=4.0)
+        if feed and feed.get("version"):
+            latest = str(feed["version"])
+            return {"configured": True, "current": APP_VERSION,
+                    "latest": latest,
+                    "update_available": latest != APP_VERSION,
+                    "url": feed.get("url"), "notes": feed.get("notes", "")}
+        if feed is not None:
+            return {"configured": True, "current": APP_VERSION,
+                    "update_available": False,
+                    "message": "نسخه تازه‌ای منتشر نشده است."}
+        return {"configured": True, "current": APP_VERSION,
+                "update_available": False,
+                "message": "سرور فروشنده در دسترس نیست (آفلاین)."}
     if not row:
         return {"configured": False, "current": APP_VERSION,
                 "message": "نشانی به‌روزرسانی تنظیم نشده است (پشتیبانی آن را "
@@ -1818,6 +2006,7 @@ def _startup():
             make_backup()
     except Exception:
         pass  # backup must never block startup
+    threading.Thread(target=_ping_seller_server, daemon=True).start()
 
 
 if __name__ == "__main__":
