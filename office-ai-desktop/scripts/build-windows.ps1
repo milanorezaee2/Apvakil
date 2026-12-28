@@ -31,6 +31,10 @@ Copy-Item -Force dist\office-backend.exe backend-dist\office-backend\office-back
 Write-Host "==> Installing Node dependencies" -ForegroundColor Cyan
 npm install
 
+Write-Host "==> Copying the model installer next to the Setup file (carry both to the customer)" -ForegroundColor Cyan
+New-Item -ItemType Directory -Force release | Out-Null
+Copy-Item -Force scripts\install-model.ps1 release\install-model.ps1
+
 Write-Host "==> Building NSIS installer" -ForegroundColor Cyan
 npm run dist:win
 
