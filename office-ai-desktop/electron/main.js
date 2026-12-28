@@ -84,6 +84,7 @@ async function startBackend() {
     ASSISTANT_DATA_DIR: dataDir(),
     ASSISTANT_SESSION_TOKEN: cfg.mode === 'server' ? '' : sessionToken,
     PYTHONUTF8: '1',
+    NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
   };
   backendProcess = spawn(command, args, {
     env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
