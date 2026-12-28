@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('assistantAPI', {
   close: () => ipcRenderer.invoke('window:close'),
   isMaximized: () => ipcRenderer.invoke('window:is-maximized'),
   getSessionInfo: () => ipcRenderer.invoke('app:session-info'),
+  getServerConfig: () => ipcRenderer.invoke('app:server-config'),
+  saveServerConfig: (cfg) => ipcRenderer.invoke('app:save-server-config', cfg),
   onBackendStatus: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('backend:status', listener);

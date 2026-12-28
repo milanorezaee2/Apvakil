@@ -17,6 +17,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import sqlite3
 import zipfile
 import threading
@@ -709,10 +710,26 @@ class ConfirmIn(BaseModel):
     assignee: str | None = None
 
 
+def _lan_ips() -> list[str]:
+    """This machine's LAN addresses (for office sharing mode)."""
+    ips: set[str] = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ips.add(s.getsockname()[0])
+        s.close()
+    except Exception:
+        pass
+    return sorted(ips)
+
+
 @app.get("/api/health")
 def health():
+    host = os.environ.get("HOST", "127.0.0.1")
     return {"status": "ok", "version": APP_VERSION,
-            "ollama": ollama_status(), "data_dir": str(DATA_DIR)}
+            "ollama": ollama_status(), "data_dir": str(DATA_DIR),
+            "lan_mode": host not in ("127.0.0.1", "localhost"),
+            "lan_ips": _lan_ips()}
 
 
 @app.get("/api/system/check")
