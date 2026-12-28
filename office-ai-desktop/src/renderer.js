@@ -5,6 +5,8 @@
   const fa = window.PreventionView.faNum;
   let session = { baseUrl: '', token: '' };
   let currentCaseId = null;
+  let casesById = new Map();
+  const CASE_STATUS = { active: 'در جریان', closed: 'مختومه', archived: 'بایگانی‌شده' };
   let currentView = 'chat';
 
   async function initSession() {
@@ -53,6 +55,8 @@
       $('status-service').textContent = `سرویس محلی: ${ok ? 'متصل و سالم' : 'نامشخص'}`;
       $('status-service').className = ok ? 'ok' : 'bad';
       const o = h.ollama || {};
+      const mn = $('model-name');
+      if (mn && o.model) mn.textContent = o.model;
       $('model-status').textContent = o.available && o.model_present
         ? '✅ مدل محلی فعال است'
         : o.available ? '⚠️ Ollama فعال است اما مدل نصب نیست — حالت استخراجی'
@@ -66,6 +70,7 @@
   // ----------------------------------------------------------------- cases
   async function loadCases() {
     const cases = await api('/api/cases');
+    casesById = new Map(cases.map((c) => [c.id, c]));
     const list = $('cases-list');
     list.innerHTML = '';
     const select = $('toolbar-case');
@@ -73,7 +78,14 @@
     for (const c of cases) {
       const li = document.createElement('li');
       if (c.id === currentCaseId) li.className = 'selected';
-      li.innerHTML = `<span>${c.title}<br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند</span></span>`;
+      const dateStr = c.created_at
+        ? new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium' }).format(new Date(c.created_at))
+        : '';
+      const st = CASE_STATUS[c.status] || CASE_STATUS.active;
+      const stCls = c.status === 'closed' ? 'st-closed' : c.status === 'archived' ? 'st-archived' : 'st-active';
+      const extra = [c.case_number ? `ش.پ ${c.case_number}` : '', c.client_phone || '', dateStr]
+        .filter(Boolean).join(' — ');
+      li.innerHTML = `<span>${c.title} <span class="chip ${stCls}">${st}</span><br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند${extra ? ` — ${extra}` : ''}</span></span>`;
       const del = document.createElement('button');
       del.className = 'del'; del.textContent = '🗑';
       del.title = 'حذف پرونده';
@@ -92,6 +104,13 @@
       if (c.id === currentCaseId) opt.selected = true;
       select.appendChild(opt);
     }
+    const hc = $('home-cases-count');
+    if (hc) hc.textContent = fa(cases.length);
+    const chatSel = $('chat-case-select');
+    if (chatSel) {
+      chatSel.innerHTML = select.innerHTML;
+      chatSel.value = currentCaseId || '';
+    }
   }
 
   async function selectCase(id) {
@@ -101,10 +120,42 @@
       : 'پرونده انتخاب‌شده: —';
     await loadCases();
     await loadDocuments();
+    fillClientForm(id);
     await loadChatHistory();
     if (id) await refreshPreventionBadge();
     else $('alert-badge').classList.add('hidden');
     if (currentView === 'prevention') await showPrevention();
+  }
+
+  function fillClientForm(id) {
+    const c = id ? casesById.get(id) : null;
+    const set = (elId, v) => { const n = $(elId); if (n) n.value = v || ''; };
+    set('ci-client', c && c.client);
+    set('ci-phone', c && c.client_phone);
+    set('ci-nid', c && c.client_national_id);
+    set('ci-number', c && c.case_number);
+    set('ci-notes', c && c.notes);
+    const st = $('ci-status');
+    if (st) st.value = (c && c.status) || 'active';
+  }
+
+  async function saveClientInfo() {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+    try {
+      await api(`/api/cases/${currentCaseId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          client: $('ci-client').value.trim(),
+          client_phone: $('ci-phone').value.trim(),
+          client_national_id: $('ci-nid').value.trim(),
+          case_number: $('ci-number').value.trim(),
+          status: $('ci-status').value,
+          notes: $('ci-notes').value.trim(),
+        }),
+      });
+      await loadCases();
+      toast('اطلاعات موکل ذخیره شد.');
+    } catch (e) { toast(e.message); }
   }
 
   async function createCase() {
@@ -112,9 +163,15 @@
     if (!title) return toast('عنوان پرونده را وارد کنید.');
     const c = await api('/api/cases', {
       method: 'POST',
-      body: JSON.stringify({ title, client: $('new-case-client').value.trim() }),
+      body: JSON.stringify({
+        title, client: $('new-case-client').value.trim(),
+        client_phone: $('new-case-phone').value.trim(),
+        client_national_id: $('new-case-nid').value.trim(),
+        case_number: $('new-case-number').value.trim(),
+      }),
     });
-    $('new-case-title').value = ''; $('new-case-client').value = '';
+    ['new-case-title', 'new-case-client', 'new-case-phone', 'new-case-nid',
+     'new-case-number'].forEach((i) => { $(i).value = ''; });
     await selectCase(c.id);
     toast('پرونده ساخته شد.');
   }
@@ -173,13 +230,16 @@
     }
   }
 
-  async function uploadFile(file) {
-    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+  async function uploadToCase(caseId, file) {
     const form = new FormData();
     form.append('file', file);
+    return api(`/api/cases/${caseId}/documents`, { method: 'POST', body: form });
+  }
+
+  async function uploadFile(file) {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
     try {
-      const r = await api(`/api/cases/${currentCaseId}/documents`,
-        { method: 'POST', body: form });
+      const r = await uploadToCase(currentCaseId, file);
       if (r.needs_ocr) toast('سند بارگذاری شد؛ برخی صفحات اسکن‌شده‌اند و نیازمند OCR هستند.');
       else toast(`سند «${r.filename}» نمایه شد و استخراج پیشگیری انجام شد.`);
       await loadDocuments();
@@ -189,18 +249,113 @@
     }
   }
 
+  async function uploadMany(files) {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+    const list = [...files];
+    let done = 0;
+    for (const f of list) {
+      try { await uploadToCase(currentCaseId, f); done += 1; }
+      catch (e) { toast(e.message); }
+    }
+    await loadDocuments();
+    await refreshPreventionBadge();
+    if (list.length > 1) toast(`${fa(done)} سند از ${fa(list.length)} سند وارد پرونده شد.`);
+  }
+
+  const IMPORTABLE = ['.pdf', '.docx', '.xlsx', '.txt'];
+  async function importFolder(files) {
+    const all = [...files].filter((f) =>
+      IMPORTABLE.some((x) => f.name.toLowerCase().endsWith(x)));
+    if (!all.length) {
+      return toast('در این پوشه فایل قابل پشتیبانی (PDF، Word، Excel، متن) پیدا نشد.');
+    }
+    const groups = new Map();
+    for (const f of all) {
+      const parts = (f.webkitRelativePath || f.name).split('/');
+      const title = parts.length >= 3 ? parts[1] : parts[0];
+      if (!groups.has(title)) groups.set(title, []);
+      groups.get(title).push(f);
+    }
+    toast(`در حال وارد کردن ${fa(all.length)} فایل در ${fa(groups.size)} پرونده…`);
+    const existing = await api('/api/cases');
+    const byTitle = new Map(existing.map((c) => [c.title, c.id]));
+    let okCount = 0; let skipCount = 0; let firstCase = null;
+    for (const [title, groupFiles] of groups) {
+      let caseId = byTitle.get(title);
+      if (!caseId) {
+        const c = await api('/api/cases', {
+          method: 'POST', body: JSON.stringify({ title, client: '' }),
+        });
+        caseId = c.id; byTitle.set(title, caseId);
+      }
+      if (!firstCase) firstCase = caseId;
+      for (const f of groupFiles) {
+        try { await uploadToCase(caseId, f); okCount += 1; }
+        catch (e) { skipCount += 1; }
+      }
+    }
+    await loadCases();
+    if (firstCase) await selectCase(firstCase);
+    toast(`وارد کردن تمام شد: ${fa(okCount)} سند در ${fa(groups.size)} پرونده.` +
+      (skipCount ? ` ${fa(skipCount)} فایل رد شد (تکراری یا خراب).` : ''));
+  }
+
+  async function exportCasePackage() {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+    try {
+      const res = await fetch(
+        `${session.baseUrl}/api/cases/${currentCaseId}/export`,
+        { headers: session.token ? { 'X-Session-Token': session.token } : {} });
+      if (!res.ok) throw new Error('بسته ساخته نشد.');
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `SanadYar-case-${currentCaseId}.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast('بسته پرونده ساخته و دانلود شد.');
+    } catch (e) { toast(e.message); }
+  }
+
+  async function importCasePackage(file) {
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const r = await api('/api/cases/import', { method: 'POST', body: form });
+      await loadCases();
+      await selectCase(r.id);
+      toast(`پرونده کامل وارد شد (${fa(r.documents)} سند).`);
+    } catch (e) { toast(e.message); }
+  }
+
   function bindUpload() {
     const zone = $('drop-zone');
     zone.onclick = () => $('file-input').click();
     $('file-input').onchange = (e) => {
-      if (e.target.files[0]) uploadFile(e.target.files[0]);
+      if (e.target.files.length) uploadMany(e.target.files);
       e.target.value = '';
     };
     zone.ondragover = (e) => { e.preventDefault(); zone.classList.add('drag'); };
     zone.ondragleave = () => zone.classList.remove('drag');
     zone.ondrop = (e) => {
       e.preventDefault(); zone.classList.remove('drag');
-      if (e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]);
+      if (e.dataTransfer.files.length) uploadMany(e.dataTransfer.files);
+    };
+    const expBtn = $('btn-export-case');
+    if (expBtn) expBtn.onclick = exportCasePackage;
+    const impCaseBtn = $('btn-import-case');
+    if (impCaseBtn) impCaseBtn.onclick = () => $('case-import-input').click();
+    const caseImp = $('case-import-input');
+    if (caseImp) caseImp.onchange = (e) => {
+      if (e.target.files[0]) importCasePackage(e.target.files[0]);
+      e.target.value = '';
+    };
+    const impBtn = $('btn-import-folder');
+    if (impBtn) impBtn.onclick = () => $('folder-input').click();
+    const folderInput = $('folder-input');
+    if (folderInput) folderInput.onchange = (e) => {
+      if (e.target.files.length) importFolder(e.target.files);
+      e.target.value = '';
     };
   }
 
@@ -339,6 +494,8 @@
       const badge = $('alert-badge');
       badge.textContent = fa(n);
       badge.classList.toggle('hidden', n === 0);
+      const ha = $('home-alerts-count');
+      if (ha) ha.textContent = fa(n);
       return dash;
     } catch (e) { /* badge is best-effort */ }
   }
@@ -431,11 +588,66 @@
 
   function switchView(view) {
     currentView = view;
-    $('view-chat').classList.toggle('hidden', view !== 'chat');
-    $('view-prevention').classList.toggle('hidden', view !== 'prevention');
-    $('nav-chat').classList.toggle('active', view === 'chat');
-    $('nav-prevention').classList.toggle('active', view === 'prevention');
+    document.body.dataset.view = view;
+    ['home', 'cases', 'chat', 'freechat', 'prevention'].forEach((v) => {
+      const el = $(`view-${v}`);
+      if (el) el.classList.toggle('hidden', v !== view);
+      const nav = $(`nav-${v}`);
+      if (nav) nav.classList.toggle('active', v === view);
+    });
+    const vCal = $('view-calendar');
+    if (vCal && view !== 'calendar') vCal.classList.add('hidden');
+    const vTools = $('view-tools');
+    if (vTools && view !== 'tools') vTools.classList.add('hidden');
+    const vSettings = $('view-settings');
+    if (vSettings && view !== 'settings') vSettings.classList.add('hidden');
     if (view === 'prevention') showPrevention();
+  }
+
+  // ------------------------------------------------------------- free chat
+  const fcHistory = [];
+  let fcOnline = false;
+  function fcAdd(role, text, mode) {
+    const box = $('freechat-messages');
+    if (!box) return null;
+    const div = document.createElement('div');
+    div.className = `msg ${role === 'user' ? 'user' : 'bot'}`;
+    const span = document.createElement('span');
+    span.textContent = text;
+    div.appendChild(span);
+    const out = { div, span };
+    out.setMode = (m) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'sources';
+      const chip = document.createElement('span');
+      chip.className = 'chip mode';
+      chip.textContent = m === 'online' ? '☁️ پاسخ آنلاین' : '🤖 مدل آفلاین';
+      wrap.appendChild(chip);
+      div.appendChild(wrap);
+    };
+    if (mode) out.setMode(mode);
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+    return out;
+  }
+  async function sendFreeChat(ev) {
+    ev.preventDefault();
+    const input = $('freechat-input');
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+    fcAdd('user', q);
+    const pending = fcAdd('bot', 'در حال فکر کردن…');
+    try {
+      const r = await api('/api/freechat', {
+        method: 'POST',
+        body: JSON.stringify({ message: q, history: fcHistory.slice(-12), online: fcOnline }),
+      });
+      fcHistory.push({ role: 'user', content: q }, { role: 'assistant', content: r.reply });
+      if (pending) { pending.span.textContent = r.reply; pending.setMode(r.mode); }
+    } catch (e) {
+      if (pending) pending.span.textContent = `نشد: ${e.message} — اگر مدل آفلاین خاموش است، دکمه «آنلاین» را بزنید یا Ollama را روشن کنید.`;
+    }
   }
 
   // --------------------------------------------------------------- license
@@ -484,6 +696,8 @@
     bindWindowControls();
     bindUpload();
     $('btn-new-case').onclick = createCase;
+    const saveClientBtn = $('btn-save-client');
+    if (saveClientBtn) saveClientBtn.onclick = saveClientInfo;
     $('btn-create-sample').onclick = createSample;
     $('toolbar-case').onchange = (e) =>
       selectCase(e.target.value ? Number(e.target.value) : null);
@@ -502,6 +716,44 @@
     });
     const heroSample = $('hero-sample');
     if (heroSample) heroSample.addEventListener('click', createSample);
+    const navHomeBtn = $('nav-home');
+    if (navHomeBtn) navHomeBtn.onclick = () => switchView('home');
+    const navCasesBtn = $('nav-cases');
+    if (navCasesBtn) navCasesBtn.onclick = () => switchView('cases');
+    const navFcBtn = $('nav-freechat');
+    if (navFcBtn) navFcBtn.onclick = () => switchView('freechat');
+    const homeSample = $('home-sample');
+    if (homeSample) homeSample.addEventListener('click', createSample);
+    const chatSelEl = $('chat-case-select');
+    if (chatSelEl) chatSelEl.addEventListener('change', () => selectCase(chatSelEl.value || null));
+    const gotoChat = $('btn-goto-chat');
+    if (gotoChat) gotoChat.addEventListener('click', () => $('nav-chat').click());
+    const fcForm = $('freechat-form');
+    if (fcForm) fcForm.addEventListener('submit', sendFreeChat);
+    const fcLocal = $('fc-mode-local');
+    const fcOnlineBtn = $('fc-mode-online');
+    const setFcMode = (online) => {
+      fcOnline = online;
+      if (fcLocal) fcLocal.classList.toggle('active', !online);
+      if (fcOnlineBtn) fcOnlineBtn.classList.toggle('active', online);
+    };
+    if (fcLocal) fcLocal.onclick = () => setFcMode(false);
+    if (fcOnlineBtn) fcOnlineBtn.onclick = () => setFcMode(true);
+    const fcClear = $('freechat-clear');
+    if (fcClear) fcClear.onclick = () => {
+      fcHistory.length = 0;
+      $('freechat-messages').innerHTML = '';
+      fcAdd('bot', 'گفت‌وگوی تازه شروع شد. هرچه می‌خواهید بپرسید.');
+    };
+    if ($('freechat-messages') && !$('freechat-messages').children.length) {
+      fcAdd('bot', 'سلام! من چت آزاد سندیارم. هر سؤالی دارید بپرسید؛ برای پرسش درباره اسناد، از «گفت‌وگو با اسناد» استفاده کنید.');
+    }
+    document.querySelectorAll('[data-goto]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const nav = document.getElementById('nav-' + el.dataset.goto);
+        if (nav) nav.click();
+      });
+    });
     $('nav-chat').onclick = () => switchView('chat');
     $('nav-prevention').onclick = () => switchView('prevention');
     if (window.assistantAPI && window.assistantAPI.onBackendStatus) {

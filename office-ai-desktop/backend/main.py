@@ -17,7 +17,9 @@ import os
 import platform
 import re
 import shutil
+import socket
 import sqlite3
+import zipfile
 import threading
 import urllib.request
 from collections import Counter
@@ -34,9 +36,39 @@ import crypto_vault
 import license as license_mod
 import prevention
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
+
+def _total_ram_gb() -> float:
+    """Total physical RAM in GB (Windows via GlobalMemoryStatusEx)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            ms = _MS()
+            ms.dwLength = ctypes.sizeof(_MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
+            return ms.ullTotalPhys / (1024 ** 3)
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 ** 3)
+    except Exception:
+        return 16.0
+
+
+TOTAL_RAM_GB = _total_ram_gb()
+NUM_CTX = int(os.environ.get(
+    "OLLAMA_NUM_CTX", "2048" if TOTAL_RAM_GB < 6.5 else "4096"))
+DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 SESSION_TOKEN = os.environ.get("ASSISTANT_SESSION_TOKEN", "")
 
 
@@ -51,6 +83,24 @@ def default_data_dir() -> Path:
 
 
 DATA_DIR = default_data_dir()
+
+def _configured_model() -> str:
+    """Model name: env OLLAMA_MODEL > data/model.txt (written by the lite
+    installer for weak PCs) > pinned default."""
+    if os.environ.get("OLLAMA_MODEL"):
+        return os.environ["OLLAMA_MODEL"]
+    try:
+        f = DATA_DIR / "model.txt"
+        if f.exists():
+            name = f.read_text(encoding="utf-8-sig").strip()
+            if name:
+                return name
+    except Exception:
+        pass
+    return DEFAULT_MODEL
+
+
+OLLAMA_MODEL = _configured_model()
 DB_PATH = DATA_DIR / "app.db"
 VAULT_DIR = DATA_DIR / "vault"
 STATIC_DIR = Path(os.environ.get(
@@ -101,6 +151,15 @@ def init_storage() -> None:
         if "online_allowed" not in cols:
             c.execute("ALTER TABLE cases ADD COLUMN online_allowed "
                       "INTEGER DEFAULT 0")
+        for col, ddl in (
+            ("client_phone", "TEXT DEFAULT ''"),
+            ("client_national_id", "TEXT DEFAULT ''"),
+            ("case_number", "TEXT DEFAULT ''"),
+            ("status", "TEXT DEFAULT 'active'"),
+            ("notes", "TEXT DEFAULT ''"),
+        ):
+            if col not in cols:
+                c.execute(f"ALTER TABLE cases ADD COLUMN {col} {ddl}")
 
 
 def touch_case(c: sqlite3.Connection, case_id: int) -> None:
@@ -335,6 +394,40 @@ def cloud_answer(query: str, sources: list[dict],
         return None
 
 
+FREE_SYSTEM = (
+    "تو «سندیار» هستی، یک دستیار گفت‌وگوی آزاد، صمیمی و دقیق. به فارسی ساده "
+    "پاسخ بده. این گفت‌وگو آزاد است و ربطی به اسناد پرونده ندارد؛ از دانش "
+    "عمومی خودت استفاده کن. اگر چیزی را نمی‌دانی، صادقانه بگو نمی‌دانم.")
+
+
+def _clean_history(history) -> list[dict]:
+    """Keep only the last few user/assistant turns; never log content."""
+    out = []
+    if isinstance(history, list):
+        for item in history[-12:]:
+            if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
+                text = str(item.get("content") or "")[:4000]
+                if text:
+                    out.append({"role": item["role"], "content": text})
+    return out
+
+
+def cloud_free_answer(cfg: dict, messages: list[dict]) -> str | None:
+    """OpenAI-compatible free chat. Only called in online mode."""
+    payload = json.dumps({"model": cfg["model"], "messages": messages,
+                          "temperature": 0.7}).encode("utf-8")
+    req = urllib.request.Request(
+        cfg["base_url"].rstrip("/") + "/chat/completions", data=payload,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg['_key']}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+
+
 # ------------------------------------------------------------------ LLM
 def ollama_status() -> dict:
     try:
@@ -372,6 +465,40 @@ def llm_answer(query: str, sources: list[dict]) -> str | None:
         return (data.get("message") or {}).get("content") or None
     except Exception:
         return None
+
+
+def llm_free_answer(messages: list[dict]) -> str | None:
+    """Free (non-document) chat with the local model via Ollama."""
+    payload = json.dumps({"model": OLLAMA_MODEL, "messages": messages,
+                          "stream": False,
+                          "options": {"num_ctx": NUM_CTX, "temperature": 0.7}}
+                         ).encode("utf-8")
+    req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=payload,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return (data.get("message") or {}).get("content") or None
+    except Exception:
+        return None
+
+
+def free_chat_reply(message: str, history, want_online: bool):
+    """Free chat engine: optional online (ChatGPT-compatible) first when the
+    user picked it and online mode is on; otherwise the local model.
+    Returns (mode, reply|None); mode is 'online', 'llm' or 'unavailable'."""
+    messages = [{"role": "system", "content": FREE_SYSTEM}]         + _clean_history(history)         + [{"role": "user", "content": message}]
+    if want_online:
+        with conn() as c:
+            cfg = online_config(c)
+        if cfg["enabled"] and cfg["has_key"]:
+            answer = cloud_free_answer(cfg, messages)
+            if answer:
+                return "online", answer
+    answer = llm_free_answer(messages)
+    if answer:
+        return "llm", answer
+    return "unavailable", None
 
 
 def extractive_answer(sources: list[dict]) -> str:
@@ -518,6 +645,21 @@ def case_online_set(case_id: int, body: CaseOnlineIn):
     return {"case_id": case_id, "online_allowed": body.allowed}
 
 
+@app.post("/api/freechat")
+def freechat(body: dict):
+    """General free chat (not document-grounded). History lives only in the
+    client; message text is never logged or stored server-side."""
+    message = str((body or {}).get("message") or "").strip()
+    if not message:
+        raise HTTPException(400, "پیام خالی است.")
+    mode, reply = free_chat_reply(message, (body or {}).get("history"),
+                                  bool((body or {}).get("online")))
+    if reply is None:
+        raise HTTPException(
+            503, "مدل در دسترس نیست؛ Ollama را روشن کنید یا حالت آنلاین را فعال کنید.")
+    return {"reply": reply, "mode": mode}
+
+
 @app.get("/api/license/status")
 def license_status():
     with conn() as c:
@@ -545,6 +687,18 @@ def license_activate(body: ActivateIn):
 class CaseIn(BaseModel):
     title: str
     client: str = ""
+    client_phone: str = ""
+    client_national_id: str = ""
+    case_number: str = ""
+
+
+class CaseUpdate(BaseModel):
+    client: str = ""
+    client_phone: str = ""
+    client_national_id: str = ""
+    case_number: str = ""
+    status: str = "active"
+    notes: str = ""
 
 
 class ChatIn(BaseModel):
@@ -556,10 +710,26 @@ class ConfirmIn(BaseModel):
     assignee: str | None = None
 
 
+def _lan_ips() -> list[str]:
+    """This machine's LAN addresses (for office sharing mode)."""
+    ips: set[str] = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ips.add(s.getsockname()[0])
+        s.close()
+    except Exception:
+        pass
+    return sorted(ips)
+
+
 @app.get("/api/health")
 def health():
+    host = os.environ.get("HOST", "127.0.0.1")
     return {"status": "ok", "version": APP_VERSION,
-            "ollama": ollama_status(), "data_dir": str(DATA_DIR)}
+            "ollama": ollama_status(), "data_dir": str(DATA_DIR),
+            "lan_mode": host not in ("127.0.0.1", "localhost"),
+            "lan_ips": _lan_ips()}
 
 
 @app.get("/api/system/check")
@@ -606,9 +776,200 @@ def list_cases():
 def create_case(body: CaseIn):
     now = datetime.now().isoformat(timespec="seconds")
     with conn() as c:
-        cur = c.execute("INSERT INTO cases(title,client,created_at,updated_at) "
-                        "VALUES(?,?,?,?)", (body.title, body.client, now, now))
+        cur = c.execute(
+            "INSERT INTO cases(title,client,client_phone,client_national_id,"
+            "case_number,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+            (body.title, body.client, body.client_phone,
+             body.client_national_id, body.case_number, now, now))
         return {"id": cur.lastrowid, "title": body.title, "client": body.client}
+
+
+# ------------------------------------------------- case package (export/import)
+def build_case_package(case_id: int) -> bytes:
+    """Zip one case with EVERYTHING: record fields, original files,
+    deadlines, tasks, receivables and chat history. No secrets inside."""
+    with conn() as c:
+        case = c.execute("SELECT * FROM cases WHERE id=?",
+                         (case_id,)).fetchone()
+        if not case:
+            raise HTTPException(404, "پرونده پیدا نشد.")
+        docs = [dict(r) for r in c.execute(
+            "SELECT * FROM documents WHERE case_id=? ORDER BY id",
+            (case_id,))]
+        payload = {
+            "app": "SanadYar", "kind": "case-package", "version": 1,
+            "case": {k: case[k] for k in (
+                "title", "client", "client_phone", "client_national_id",
+                "case_number", "status", "notes")},
+            "documents": [{"id": d["id"], "filename": d["filename"],
+                           "zip": f"files/{i}"}
+                          for i, d in enumerate(docs)],
+            "deadlines": [dict(r) for r in c.execute(
+                "SELECT * FROM deadlines WHERE case_id=? ORDER BY id",
+                (case_id,))],
+            "tasks": [dict(r) for r in c.execute(
+                "SELECT * FROM tasks WHERE case_id=? ORDER BY id",
+                (case_id,))],
+            "receivables": [dict(r) for r in c.execute(
+                "SELECT * FROM receivables WHERE case_id=? ORDER BY id",
+                (case_id,))],
+            "chat": [dict(r) for r in c.execute(
+                "SELECT role,text,mode,sources FROM chat_messages "
+                "WHERE case_id=? ORDER BY id", (case_id,))],
+        }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("case.json", json.dumps(payload, ensure_ascii=False,
+                                           indent=1))
+        for i, d in enumerate(docs):
+            vault_file = next(VAULT_DIR.glob(f"{d['sha256']}.*"), None)
+            if vault_file:
+                z.writestr(f"files/{i}", crypto_vault.decrypt_bytes(
+                    DATA_DIR, vault_file.read_bytes()))
+    return buf.getvalue()
+
+
+def _import_one_document(c: sqlite3.Connection, case_id: int,
+                           filename: str, blob: bytes) -> int | None:
+    """Insert one document into the new case. On a global hash duplicate,
+    copy the existing document's chunks under a derived unique key so the
+    imported case is fully self-contained."""
+    sha = hashlib.sha256(blob).hexdigest()
+    existing = c.execute("SELECT * FROM documents WHERE sha256=?",
+                         (sha,)).fetchone()
+    if not existing:
+        try:
+            return ingest_document(c, case_id, filename, blob)["id"]
+        except (HTTPException, ValueError):
+            return None
+    new_sha = f"{sha}#{case_id}"
+    k = 2
+    while c.execute("SELECT 1 FROM documents WHERE sha256=?",
+                    (new_sha,)).fetchone():
+        new_sha = f"{sha}#{case_id}-{k}"
+        k += 1
+    cur = c.execute(
+        "INSERT INTO documents(case_id,filename,sha256,chunk_count,"
+        "pages_without_text,created_at) VALUES(?,?,?,?,?,?)",
+        (case_id, filename, new_sha, existing["chunk_count"],
+         existing["pages_without_text"],
+         datetime.now().isoformat(timespec="seconds")))
+    new_id = cur.lastrowid
+    c.execute("INSERT INTO chunks(document_id,page,ord,text) "
+              "SELECT ?,page,ord,text FROM chunks WHERE document_id=?",
+              (new_id, existing["id"]))
+    vault_file = next(VAULT_DIR.glob(f"{sha}.*"), None)
+    if vault_file:
+        (VAULT_DIR / f"{new_sha}{vault_file.suffix}").write_bytes(
+            vault_file.read_bytes())
+    return new_id
+
+
+def import_case_package(data: bytes) -> dict:
+    """Create a NEW case from a package built by build_case_package."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        payload = json.loads(zf.read("case.json").decode("utf-8"))
+    except Exception:
+        raise HTTPException(400, "فایل بسته معتبر نیست.")
+    if payload.get("app") != "SanadYar" or payload.get("kind") != "case-package":
+        raise HTTPException(400, "این فایل، بسته پرونده سندیار نیست.")
+    ci = payload.get("case") or {}
+    now = datetime.now().isoformat(timespec="seconds")
+    with _lock, conn() as c:
+        cur = c.execute(
+            "INSERT INTO cases(title,client,client_phone,client_national_id,"
+            "case_number,status,notes,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (ci.get("title") or "پرونده واردشده", ci.get("client") or "",
+             ci.get("client_phone") or "", ci.get("client_national_id") or "",
+             ci.get("case_number") or "", ci.get("status") or "active",
+             ci.get("notes") or "", now, now))
+        case_id = cur.lastrowid
+        doc_map: dict = {}
+        for d in payload.get("documents", []):
+            try:
+                blob = zf.read(d.get("zip") or "")
+            except Exception:
+                continue
+            new_id = _import_one_document(c, case_id,
+                                          d.get("filename") or "file", blob)
+            if new_id:
+                doc_map[d.get("id")] = new_id
+        deadline_map: dict = {}
+        for dl in payload.get("deadlines", []):
+            cur = c.execute(
+                "INSERT INTO deadlines(case_id,title,due_date,due_jalali,"
+                "status,assignee,source_document_id,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (case_id, dl.get("title"), dl.get("due_date"),
+                 dl.get("due_jalali"), dl.get("status"),
+                 dl.get("assignee"),
+                 doc_map.get(dl.get("source_document_id")), now))
+            deadline_map[dl.get("id")] = cur.lastrowid
+        for tk in payload.get("tasks", []):
+            c.execute(
+                "INSERT INTO tasks(case_id,deadline_id,title,assignee,"
+                "due_date,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                (case_id, deadline_map.get(tk.get("deadline_id")),
+                 tk.get("title"), tk.get("assignee"), tk.get("due_date"),
+                 tk.get("status") or "open", now))
+        for rv in payload.get("receivables", []):
+            c.execute(
+                "INSERT INTO receivables(case_id,amount,amount_text,currency,"
+                "due_date,status,source_document_id) VALUES(?,?,?,?,?,?,?)",
+                (case_id, rv.get("amount"), rv.get("amount_text"),
+                 rv.get("currency"), rv.get("due_date"),
+                 rv.get("status") or "unpaid",
+                 doc_map.get(rv.get("source_document_id"))))
+        for msg in payload.get("chat", []):
+            c.execute(
+                "INSERT INTO chat_messages(case_id,role,text,mode,sources,"
+                "created_at) VALUES(?,?,?,?,?,?)",
+                (case_id, msg.get("role"), msg.get("text"), msg.get("mode"),
+                 msg.get("sources"), now))
+        touch_case(c, case_id)
+        _audit(case_id, "case_imported", db=c)
+    return {"id": case_id, "documents": len(doc_map)}
+
+
+@app.get("/api/cases/{case_id}/export")
+def export_case(case_id: int):
+    from fastapi.responses import Response
+    from urllib.parse import quote
+    data = build_case_package(case_id)
+    return Response(content=data, media_type="application/zip", headers={
+        "Content-Disposition":
+            f"attachment; filename*=UTF-8''{quote(f'SanadYar-case-{case_id}.zip')}"})
+
+
+@app.post("/api/cases/import")
+async def import_case(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > 500 * 1024 * 1024:
+        raise HTTPException(413, "فایل بسته بیش از حد بزرگ است.")
+    return import_case_package(data)
+
+
+@app.patch("/api/cases/{case_id}")
+def update_case(case_id: int, body: CaseUpdate):
+    """Edit the client/case record (phone, national id, case number,
+    status, notes). Route only validates; values stored as given."""
+    if body.status not in ("active", "closed", "archived"):
+        raise HTTPException(400, "وضعیت نامعتبر است.")
+    now = datetime.now().isoformat(timespec="seconds")
+    with conn() as c:
+        row = c.execute("SELECT id FROM cases WHERE id=?",
+                        (case_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "پرونده پیدا نشد.")
+        c.execute(
+            "UPDATE cases SET client=?, client_phone=?, client_national_id=?, "
+            "case_number=?, status=?, notes=?, updated_at=? WHERE id=?",
+            (body.client, body.client_phone, body.client_national_id,
+             body.case_number, body.status, body.notes, now, case_id))
+        _audit(case_id, "case_updated", db=c)
+    return {"updated": True}
 
 
 @app.delete("/api/cases/{case_id}")

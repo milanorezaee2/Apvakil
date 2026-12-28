@@ -31,6 +31,30 @@ function dataDir() {
   return path.join(base, 'OfficeAssistant', 'data');
 }
 
+const OFFICE_PORT = 8000;
+
+function serverConfigPath() {
+  return path.join(dataDir(), 'server-config.json');
+}
+
+// Office sharing mode: 'local' (default, only this PC),
+// 'server' (this PC is the office server), 'client' (connect to the
+// office server). Stored as a tiny JSON file next to the app data so the
+// seller can also set it by hand.
+function serverConfig() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(serverConfigPath(), 'utf8'));
+    if (cfg && ['local', 'server', 'client'].includes(cfg.mode)) return cfg;
+  } catch (e) { /* first run */ }
+  return { mode: 'local', serverUrl: '' };
+}
+
+function appUrl() {
+  const cfg = serverConfig();
+  if (cfg.mode === 'client' && cfg.serverUrl) return cfg.serverUrl;
+  return `http://127.0.0.1:${backendPort}/`;
+}
+
 function backendCommand() {
   if (app.isPackaged) {
     const exe = path.join(process.resourcesPath, 'backend-dist',
@@ -48,15 +72,17 @@ function staticDir() {
 }
 
 async function startBackend() {
-  backendPort = await freePort();
+  const cfg = serverConfig();
+  if (cfg.mode === 'client') { backendPort = null; return; }
+  backendPort = cfg.mode === 'server' ? OFFICE_PORT : await freePort();
   const { command, args } = backendCommand();
   const env = {
     ...process.env,
-    HOST: '127.0.0.1',
+    HOST: cfg.mode === 'server' ? '0.0.0.0' : '127.0.0.1',
     PORT: String(backendPort),
     STATIC_DIR: staticDir(),
     ASSISTANT_DATA_DIR: dataDir(),
-    ASSISTANT_SESSION_TOKEN: sessionToken,
+    ASSISTANT_SESSION_TOKEN: cfg.mode === 'server' ? '' : sessionToken,
     PYTHONUTF8: '1',
   };
   backendProcess = spawn(command, args, {
@@ -115,7 +141,7 @@ function createWindow() {
       contextIsolation: true, nodeIntegration: false, sandbox: true,
     },
   });
-  mainWindow.loadURL(`http://127.0.0.1:${backendPort}/`);
+  mainWindow.loadURL(appUrl());
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('maximize', sendStatus);
   mainWindow.on('unmaximize', sendStatus);
@@ -142,10 +168,31 @@ ipcMain.handle('window:toggle-maximize', () => {
 });
 ipcMain.handle('window:close', () => mainWindow && mainWindow.close());
 ipcMain.handle('window:is-maximized', () => !!(mainWindow && mainWindow.isMaximized()));
-ipcMain.handle('app:session-info', () => ({
-  baseUrl: `http://127.0.0.1:${backendPort}`,
-  token: sessionToken, status: backendStatus,
-}));
+ipcMain.handle('app:session-info', () => {
+  const cfg = serverConfig();
+  if (cfg.mode === 'client') {
+    return { baseUrl: cfg.serverUrl || '', token: '', status: backendStatus };
+  }
+  return {
+    baseUrl: `http://127.0.0.1:${backendPort}`,
+    token: cfg.mode === 'server' ? '' : sessionToken,
+    status: backendStatus,
+  };
+});
+
+ipcMain.handle('app:server-config', () => serverConfig());
+
+ipcMain.handle('app:save-server-config', (_event, cfg) => {
+  const clean = {
+    mode: ['local', 'server', 'client'].includes(cfg && cfg.mode)
+      ? cfg.mode : 'local',
+    serverUrl: String((cfg && cfg.serverUrl) || '').replace(/\/+$/, ''),
+  };
+  fs.mkdirSync(path.dirname(serverConfigPath()), { recursive: true });
+  fs.writeFileSync(serverConfigPath(), JSON.stringify(clean), 'utf8');
+  setTimeout(() => { app.relaunch(); app.exit(0); }, 300);
+  return clean;
+});
 
 // Single-instance lock: a second launch focuses the running window.
 if (!app.requestSingleInstanceLock()) {
@@ -174,7 +221,7 @@ if (!app.requestSingleInstanceLock()) {
     try {
       await startBackend();
       backendStatus = 'starting';
-      await pollHealth(45000);
+      if (serverConfig().mode !== 'client') await pollHealth(45000);
       backendStatus = 'running';
       createWindow();
       sendStatus();
@@ -189,6 +236,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
   app.on('before-quit', killBackendTree);
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && backendPort) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 }

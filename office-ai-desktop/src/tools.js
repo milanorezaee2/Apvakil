@@ -108,6 +108,45 @@
     });
   }
 
+  async function loadLan() {
+    const state = $('lan-state');
+    if (!state) return;
+    if (!window.assistantAPI || !window.assistantAPI.getServerConfig) {
+      state.textContent = 'این تنظیم فقط در برنامه نصب‌شده (دسکتاپ) فعال است.';
+      return;
+    }
+    try {
+      const cfg = await window.assistantAPI.getServerConfig();
+      const check = (id, on) => { const n = $(id); if (n) n.checked = !!on; };
+      check('lan-local', cfg.mode === 'local');
+      check('lan-server', cfg.mode === 'server');
+      check('lan-client', cfg.mode === 'client');
+      if (cfg.serverUrl) $('lan-server-url').value = cfg.serverUrl;
+      const h = await api('/api/health').catch(() => null);
+      if (cfg.mode === 'server' && h && h.lan_ips && h.lan_ips.length) {
+        state.textContent = `این سیستم سرور دفتر است. بقیه این آدرس را در برنامه یا مرورگر بزنند: http://${h.lan_ips[0]}:8000`;
+      } else if (cfg.mode === 'client') {
+        state.textContent = `حالت اتصال به سرور دفتر: ${cfg.serverUrl || ''}`;
+      } else {
+        state.textContent = 'حالت فعلی: فقط همین سیستم.';
+      }
+    } catch (e) { /* best-effort */ }
+  }
+
+  async function saveLan() {
+    if (!window.assistantAPI || !window.assistantAPI.saveServerConfig) {
+      return toast('این تنظیم فقط در برنامه نصب‌شده (دسکتاپ) فعال است.');
+    }
+    const mode = $('lan-server').checked ? 'server'
+      : $('lan-client').checked ? 'client' : 'local';
+    const serverUrl = $('lan-server-url').value.trim();
+    if (mode === 'client' && !serverUrl) {
+      return toast('آدرس سرور دفتر را بنویسید (مثل http://192.168.1.20:8000).');
+    }
+    toast('ذخیره شد؛ برنامه دوباره راه‌اندازی می‌شود…');
+    await window.assistantAPI.saveServerConfig({ mode, serverUrl });
+  }
+
   async function onTool(act) {
     const cid = caseId();
     const out = $('tool-output');
@@ -140,6 +179,8 @@
         window.open(`/api/cases/${cid}/reports/excel`, '_blank');
       } else if (act === 'print') {
         window.open(`/api/cases/${cid}/reports/print`, '_blank');
+      } else if (act === 'lan-save') {
+        await saveLan();
       } else if (act === 'backup') {
         const r = await api('/api/system/backup', { method: 'POST' });
         toast(`پشتیبان ساخته شد: ${r.name}`);
@@ -213,14 +254,15 @@
 
   function switchView(view) {
     document.body.dataset.view = view;
-    ['home', 'chat', 'prevention', 'calendar', 'tools'].forEach((v) => {
+    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings'].forEach((v) => {
       const el = document.getElementById(`view-${v}`);
       if (el) el.classList.toggle('hidden', v !== view);
       const nav = document.getElementById(`nav-${v}`);
       if (nav) nav.classList.toggle('active', v === view);
     });
     if (view === 'calendar') renderCalendar();
-    if (view === 'tools') { fillDocSelectors(); listBackups(); loadOnline(); }
+    if (view === 'tools') { fillDocSelectors(); }
+    if (view === 'settings') { listBackups(); loadOnline(); loadLan(); }
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
@@ -231,7 +273,7 @@
     $('auth-password').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') login();
     });
-    ['chat', 'prevention', 'calendar', 'tools'].forEach((v) => {
+    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings'].forEach((v) => {
       const nav = $(`nav-${v}`);
       if (nav) nav.addEventListener('click', () => switchView(v), true);
     });
@@ -243,7 +285,7 @@
       calMonth += 1; if (calMonth > 12) { calMonth = 1; calYear += 1; }
       renderCalendar();
     };
-    document.querySelectorAll('#view-tools button[data-tool]').forEach((b) => {
+    document.querySelectorAll('#view-tools button[data-tool], #view-settings button[data-tool]').forEach((b) => {
       b.addEventListener('click', () => onTool(b.dataset.tool));
     });
     document.querySelector('#view-calendar').classList.add('view');
