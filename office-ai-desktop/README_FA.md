@@ -47,6 +47,8 @@ HOST=0.0.0.0 PORT=8000 python backend/main.py
 ## ساخت نسخه نهایی ویندوز (یک دستور)
 
 ```powershell
+(ساده‌ترین راه: روی فایل **BUILD.bat** دو بار کلیک کنید؛ خودش مجوز مدیر می‌گیرد، می‌سازد و آخرش پوشه فایل نصب را باز می‌کند. راه دستی:)
+
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 ```
 
