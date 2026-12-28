@@ -53,6 +53,8 @@
       $('status-service').textContent = `سرویس محلی: ${ok ? 'متصل و سالم' : 'نامشخص'}`;
       $('status-service').className = ok ? 'ok' : 'bad';
       const o = h.ollama || {};
+      const mn = $('model-name');
+      if (mn && o.model) mn.textContent = o.model;
       $('model-status').textContent = o.available && o.model_present
         ? '✅ مدل محلی فعال است'
         : o.available ? '⚠️ Ollama فعال است اما مدل نصب نیست — حالت استخراجی'

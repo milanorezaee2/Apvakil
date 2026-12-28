@@ -2,8 +2,9 @@
 # After this script finishes, OfficeAssistant automatically switches from
 # extractive answers to LLM answers - no app setting needs to change.
 #   powershell -ExecutionPolicy Bypass -File scripts\install-model.ps1
+param([switch]$Lite)
 $ErrorActionPreference = "Stop"
-$Model = "qwen3:4b-instruct-2507-q4_K_M"
+if ($Lite) { $Model = "qwen2.5:1.5b-instruct-q4_K_M" } else { $Model = "qwen3:4b-instruct-2507-q4_K_M" }
 
 function Test-OllamaUp {
   try {
@@ -33,7 +34,7 @@ if (-not (Test-OllamaUp)) {
 if (-not (Test-OllamaUp)) { throw "Ollama service did not start on 127.0.0.1:11434." }
 Write-Host "Ollama is running." -ForegroundColor Green
 
-Write-Host "==> Downloading pinned model $Model (~2.5 GB, one-time)" -ForegroundColor Cyan
+Write-Host "==> Downloading model $Model (one-time)" -ForegroundColor Cyan
 ollama pull $Model
 
 Write-Host "==> Installing OCR engine (Tesseract + Persian)" -ForegroundColor Cyan
@@ -68,5 +69,11 @@ $body = @{
 } | ConvertTo-Json -Depth 5
 $reply = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/chat" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -ContentType "application/json; charset=utf-8"
 Write-Host "Model replied: $($reply.message.content)" -ForegroundColor Green
+if ($Lite) {
+  $dataDir = Join-Path $env:LOCALAPPDATA "OfficeAssistant\data"
+  New-Item -ItemType Directory -Force $dataDir | Out-Null
+  Set-Content -Path (Join-Path $dataDir "model.txt") -Value $Model -Encoding UTF8
+  Write-Host "Lite model registered for this weak PC." -ForegroundColor Green
+}
 Write-Host ""
 Write-Host "DONE. Launch SanadYar - the model status card will show the local model as active." -ForegroundColor Green

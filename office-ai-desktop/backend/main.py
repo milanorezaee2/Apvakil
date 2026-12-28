@@ -36,8 +36,37 @@ import prevention
 
 APP_VERSION = "1.1.0"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "4096"))
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
+
+def _total_ram_gb() -> float:
+    """Total physical RAM in GB (Windows via GlobalMemoryStatusEx)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            ms = _MS()
+            ms.dwLength = ctypes.sizeof(_MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
+            return ms.ullTotalPhys / (1024 ** 3)
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 ** 3)
+    except Exception:
+        return 16.0
+
+
+TOTAL_RAM_GB = _total_ram_gb()
+NUM_CTX = int(os.environ.get(
+    "OLLAMA_NUM_CTX", "2048" if TOTAL_RAM_GB < 6.5 else "4096"))
+DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 SESSION_TOKEN = os.environ.get("ASSISTANT_SESSION_TOKEN", "")
 
 
@@ -52,6 +81,24 @@ def default_data_dir() -> Path:
 
 
 DATA_DIR = default_data_dir()
+
+def _configured_model() -> str:
+    """Model name: env OLLAMA_MODEL > data/model.txt (written by the lite
+    installer for weak PCs) > pinned default."""
+    if os.environ.get("OLLAMA_MODEL"):
+        return os.environ["OLLAMA_MODEL"]
+    try:
+        f = DATA_DIR / "model.txt"
+        if f.exists():
+            name = f.read_text(encoding="utf-8-sig").strip()
+            if name:
+                return name
+    except Exception:
+        pass
+    return DEFAULT_MODEL
+
+
+OLLAMA_MODEL = _configured_model()
 DB_PATH = DATA_DIR / "app.db"
 VAULT_DIR = DATA_DIR / "vault"
 STATIC_DIR = Path(os.environ.get(
