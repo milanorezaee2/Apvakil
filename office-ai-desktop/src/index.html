@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>سندیار — دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css?v=9">
+<link rel="stylesheet" href="/static/styles.css?v=10">
 </head>
 <body data-view="home">
   <!-- Frameless title bar -->
@@ -164,6 +164,9 @@
             <ul id="documents-list" class="list"></ul>
             <button id="btn-import-folder" class="ghost-btn block">📥 وارد کردن پوشه کامل (هر زیرپوشه = یک پرونده)</button>
             <input type="file" id="folder-input" webkitdirectory hidden>
+            <button id="btn-export-case" class="ghost-btn block">📤 ساختن بسته پرونده (برای بردن به کامپیوتر دیگر)</button>
+            <button id="btn-import-case" class="ghost-btn block">📥 باز کردن بسته پرونده</button>
+            <input type="file" id="case-import-input" accept=".zip" hidden>
             <button id="btn-goto-chat" class="primary block">💬 گفت‌وگو درباره این پرونده</button>
           </div>
         </div>
@@ -332,8 +335,8 @@
   </div>
 
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js?v=9"></script>
-  <script src="/static/renderer.js?v=9"></script>
-  <script src="/static/tools.js?v=9"></script>
+  <script src="/static/prevention.js?v=10"></script>
+  <script src="/static/renderer.js?v=10"></script>
+  <script src="/static/tools.js?v=10"></script>
 </body>
 </html>

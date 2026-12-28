@@ -300,6 +300,34 @@
       (skipCount ? ` ${fa(skipCount)} فایل رد شد (تکراری یا خراب).` : ''));
   }
 
+  async function exportCasePackage() {
+    if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
+    try {
+      const res = await fetch(
+        `${session.baseUrl}/api/cases/${currentCaseId}/export`,
+        { headers: session.token ? { 'X-Session-Token': session.token } : {} });
+      if (!res.ok) throw new Error('بسته ساخته نشد.');
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `SanadYar-case-${currentCaseId}.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast('بسته پرونده ساخته و دانلود شد.');
+    } catch (e) { toast(e.message); }
+  }
+
+  async function importCasePackage(file) {
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const r = await api('/api/cases/import', { method: 'POST', body: form });
+      await loadCases();
+      await selectCase(r.id);
+      toast(`پرونده کامل وارد شد (${fa(r.documents)} سند).`);
+    } catch (e) { toast(e.message); }
+  }
+
   function bindUpload() {
     const zone = $('drop-zone');
     zone.onclick = () => $('file-input').click();
@@ -312,6 +340,15 @@
     zone.ondrop = (e) => {
       e.preventDefault(); zone.classList.remove('drag');
       if (e.dataTransfer.files.length) uploadMany(e.dataTransfer.files);
+    };
+    const expBtn = $('btn-export-case');
+    if (expBtn) expBtn.onclick = exportCasePackage;
+    const impCaseBtn = $('btn-import-case');
+    if (impCaseBtn) impCaseBtn.onclick = () => $('case-import-input').click();
+    const caseImp = $('case-import-input');
+    if (caseImp) caseImp.onchange = (e) => {
+      if (e.target.files[0]) importCasePackage(e.target.files[0]);
+      e.target.value = '';
     };
     const impBtn = $('btn-import-folder');
     if (impBtn) impBtn.onclick = () => $('folder-input').click();

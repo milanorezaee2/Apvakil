@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import sqlite3
+import zipfile
 import threading
 import urllib.request
 from collections import Counter
@@ -764,6 +765,173 @@ def create_case(body: CaseIn):
             (body.title, body.client, body.client_phone,
              body.client_national_id, body.case_number, now, now))
         return {"id": cur.lastrowid, "title": body.title, "client": body.client}
+
+
+# ------------------------------------------------- case package (export/import)
+def build_case_package(case_id: int) -> bytes:
+    """Zip one case with EVERYTHING: record fields, original files,
+    deadlines, tasks, receivables and chat history. No secrets inside."""
+    with conn() as c:
+        case = c.execute("SELECT * FROM cases WHERE id=?",
+                         (case_id,)).fetchone()
+        if not case:
+            raise HTTPException(404, "پرونده پیدا نشد.")
+        docs = [dict(r) for r in c.execute(
+            "SELECT * FROM documents WHERE case_id=? ORDER BY id",
+            (case_id,))]
+        payload = {
+            "app": "SanadYar", "kind": "case-package", "version": 1,
+            "case": {k: case[k] for k in (
+                "title", "client", "client_phone", "client_national_id",
+                "case_number", "status", "notes")},
+            "documents": [{"id": d["id"], "filename": d["filename"],
+                           "zip": f"files/{i}"}
+                          for i, d in enumerate(docs)],
+            "deadlines": [dict(r) for r in c.execute(
+                "SELECT * FROM deadlines WHERE case_id=? ORDER BY id",
+                (case_id,))],
+            "tasks": [dict(r) for r in c.execute(
+                "SELECT * FROM tasks WHERE case_id=? ORDER BY id",
+                (case_id,))],
+            "receivables": [dict(r) for r in c.execute(
+                "SELECT * FROM receivables WHERE case_id=? ORDER BY id",
+                (case_id,))],
+            "chat": [dict(r) for r in c.execute(
+                "SELECT role,text,mode,sources FROM chat_messages "
+                "WHERE case_id=? ORDER BY id", (case_id,))],
+        }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("case.json", json.dumps(payload, ensure_ascii=False,
+                                           indent=1))
+        for i, d in enumerate(docs):
+            vault_file = next(VAULT_DIR.glob(f"{d['sha256']}.*"), None)
+            if vault_file:
+                z.writestr(f"files/{i}", crypto_vault.decrypt_bytes(
+                    DATA_DIR, vault_file.read_bytes()))
+    return buf.getvalue()
+
+
+def _import_one_document(c: sqlite3.Connection, case_id: int,
+                           filename: str, blob: bytes) -> int | None:
+    """Insert one document into the new case. On a global hash duplicate,
+    copy the existing document's chunks under a derived unique key so the
+    imported case is fully self-contained."""
+    sha = hashlib.sha256(blob).hexdigest()
+    existing = c.execute("SELECT * FROM documents WHERE sha256=?",
+                         (sha,)).fetchone()
+    if not existing:
+        try:
+            return ingest_document(c, case_id, filename, blob)["id"]
+        except (HTTPException, ValueError):
+            return None
+    new_sha = f"{sha}#{case_id}"
+    k = 2
+    while c.execute("SELECT 1 FROM documents WHERE sha256=?",
+                    (new_sha,)).fetchone():
+        new_sha = f"{sha}#{case_id}-{k}"
+        k += 1
+    cur = c.execute(
+        "INSERT INTO documents(case_id,filename,sha256,chunk_count,"
+        "pages_without_text,created_at) VALUES(?,?,?,?,?,?)",
+        (case_id, filename, new_sha, existing["chunk_count"],
+         existing["pages_without_text"],
+         datetime.now().isoformat(timespec="seconds")))
+    new_id = cur.lastrowid
+    c.execute("INSERT INTO chunks(document_id,page,ord,text) "
+              "SELECT ?,page,ord,text FROM chunks WHERE document_id=?",
+              (new_id, existing["id"]))
+    vault_file = next(VAULT_DIR.glob(f"{sha}.*"), None)
+    if vault_file:
+        (VAULT_DIR / f"{new_sha}{vault_file.suffix}").write_bytes(
+            vault_file.read_bytes())
+    return new_id
+
+
+def import_case_package(data: bytes) -> dict:
+    """Create a NEW case from a package built by build_case_package."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        payload = json.loads(zf.read("case.json").decode("utf-8"))
+    except Exception:
+        raise HTTPException(400, "فایل بسته معتبر نیست.")
+    if payload.get("app") != "SanadYar" or payload.get("kind") != "case-package":
+        raise HTTPException(400, "این فایل، بسته پرونده سندیار نیست.")
+    ci = payload.get("case") or {}
+    now = datetime.now().isoformat(timespec="seconds")
+    with _lock, conn() as c:
+        cur = c.execute(
+            "INSERT INTO cases(title,client,client_phone,client_national_id,"
+            "case_number,status,notes,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (ci.get("title") or "پرونده واردشده", ci.get("client") or "",
+             ci.get("client_phone") or "", ci.get("client_national_id") or "",
+             ci.get("case_number") or "", ci.get("status") or "active",
+             ci.get("notes") or "", now, now))
+        case_id = cur.lastrowid
+        doc_map: dict = {}
+        for d in payload.get("documents", []):
+            try:
+                blob = zf.read(d.get("zip") or "")
+            except Exception:
+                continue
+            new_id = _import_one_document(c, case_id,
+                                          d.get("filename") or "file", blob)
+            if new_id:
+                doc_map[d.get("id")] = new_id
+        deadline_map: dict = {}
+        for dl in payload.get("deadlines", []):
+            cur = c.execute(
+                "INSERT INTO deadlines(case_id,title,due_date,due_jalali,"
+                "status,assignee,source_document_id,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (case_id, dl.get("title"), dl.get("due_date"),
+                 dl.get("due_jalali"), dl.get("status"),
+                 dl.get("assignee"),
+                 doc_map.get(dl.get("source_document_id")), now))
+            deadline_map[dl.get("id")] = cur.lastrowid
+        for tk in payload.get("tasks", []):
+            c.execute(
+                "INSERT INTO tasks(case_id,deadline_id,title,assignee,"
+                "due_date,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                (case_id, deadline_map.get(tk.get("deadline_id")),
+                 tk.get("title"), tk.get("assignee"), tk.get("due_date"),
+                 tk.get("status") or "open", now))
+        for rv in payload.get("receivables", []):
+            c.execute(
+                "INSERT INTO receivables(case_id,amount,amount_text,currency,"
+                "due_date,status,source_document_id) VALUES(?,?,?,?,?,?,?)",
+                (case_id, rv.get("amount"), rv.get("amount_text"),
+                 rv.get("currency"), rv.get("due_date"),
+                 rv.get("status") or "unpaid",
+                 doc_map.get(rv.get("source_document_id"))))
+        for msg in payload.get("chat", []):
+            c.execute(
+                "INSERT INTO chat_messages(case_id,role,text,mode,sources,"
+                "created_at) VALUES(?,?,?,?,?,?)",
+                (case_id, msg.get("role"), msg.get("text"), msg.get("mode"),
+                 msg.get("sources"), now))
+        touch_case(c, case_id)
+        _audit(case_id, "case_imported", db=c)
+    return {"id": case_id, "documents": len(doc_map)}
+
+
+@app.get("/api/cases/{case_id}/export")
+def export_case(case_id: int):
+    from fastapi.responses import Response
+    from urllib.parse import quote
+    data = build_case_package(case_id)
+    return Response(content=data, media_type="application/zip", headers={
+        "Content-Disposition":
+            f"attachment; filename*=UTF-8''{quote(f'SanadYar-case-{case_id}.zip')}"})
+
+
+@app.post("/api/cases/import")
+async def import_case(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > 500 * 1024 * 1024:
+        raise HTTPException(413, "فایل بسته بیش از حد بزرگ است.")
+    return import_case_package(data)
 
 
 @app.patch("/api/cases/{case_id}")
