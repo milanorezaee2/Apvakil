@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>پنل فروشنده سندیار</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Tahoma, 'Segoe UI', sans-serif; background: #eef3f1;
+         color: #17312a; margin: 0; font-size: 16px; line-height: 1.7; }
+  header { background: #0d6e5f; color: #fff; padding: 18px 22px; }
+  header h1 { margin: 0; font-size: 24px; }
+  header p { margin: 4px 0 0; opacity: .85; font-size: 14px; }
+  main { max-width: 880px; margin: 0 auto; padding: 18px 14px 60px; }
+  .cards { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .stat { background: #fff; border-radius: 14px; padding: 14px 18px;
+          flex: 1; min-width: 180px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
+  .stat b { font-size: 22px; display: block; }
+  .stat span { color: #5b7269; font-size: 14px; }
+  .card { background: #fff; border-radius: 14px; padding: 18px;
+          box-shadow: 0 2px 10px rgba(0,0,0,.06); margin-bottom: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 19px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  label { font-size: 14px; color: #41655a; display: block; margin-bottom: 2px; }
+  input, select, textarea { width: 100%; padding: 10px; border: 1.5px solid #c8d8d2;
+          border-radius: 10px; font: inherit; font-size: 15px; background: #fbfdfc; }
+  textarea { min-height: 56px; resize: vertical; }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 10px 18px;
+           cursor: pointer; background: #0d6e5f; color: #fff; }
+  
+  button.soft { background: #e7f0ec; color: #0d6e5f; }
+  button.danger { background: #fdeceb; color: #b3261e; }
+  button.small { padding: 6px 12px; font-size: 14px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+  .row > div { flex: 1; min-width: 130px; }
+  .cust { border: 1.5px solid #dfeae6; border-radius: 12px; padding: 14px;
+          margin-bottom: 12px; background: #fbfdfc; }
+  .cust h3 { margin: 0 0 4px; font-size: 18px; display: inline-block; }
+  .chip { display: inline-block; background: #e7f0ec; color: #0d6e5f;
+          border-radius: 999px; padding: 1px 10px; font-size: 13px; margin-inline-start: 6px; }
+  .chip.old { background: #fdf0e3; color: #a05a00; }
+  .chip.pro { background: #0d6e5f; color: #fff; }
+  .meta { color: #5b7269; font-size: 14px; }
+  .keybox { background: #17312a; color: #d9ffe9; direction: ltr; text-align: center;
+            border-radius: 10px; padding: 10px; font-family: Consolas, monospace;
+            font-size: 17px; letter-spacing: 1px; word-break: break-all; margin: 8px 0; }
+  .warn { background: #fdf0e3; border: 1.5px solid #f0c48a; color: #7a4a00;
+          border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+  .hidden { display: none; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+           background: #17312a; color: #fff; padding: 10px 22px; border-radius: 999px;
+           opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 9; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🗂️ پنل فروشنده سندیار</h1>
+  <p>فقط روی کامپیوتر خودت کار می‌کند. هیچ‌چیز به اینترنت نمی‌رود.</p>
+</header>
+<main>
+  <div id="secret-warn" class="warn hidden">
+    ⚠️ <b>هشدار:</b> فایل رمز (<span dir="ltr">license_secret.py</span>) پیدا نشد.
+    کدی که اینجا بسازی روی برنامه مشتری کار <b>نمی‌کند</b>!
+    اول یک بار برنامه را بساز (دستور ساخت)، یا همان فایل را کنار برنامه بگذار.
+  </div>
+
+  <div class="cards">
+    <div class="stat"><b id="st-count">۰</b><span>مشتری</span></div>
+    <div class="stat"><b id="st-amount">۰</b><span>مجموع فروش (تومان)</span></div>
+    <div class="stat">
+      <b><input id="latest-version" placeholder="مثل 1.1.0" dir="ltr"
+                style="font-size:18px; padding:4px 8px;"></b>
+      <span>آخرین نسخه‌ای که منتشر کردی
+        <button class="soft small" id="btn-version">ذخیره</button></span>
+    </div>
+  </div>
+
+  <section class="card">
+    <h2 id="form-title">➕ مشتری تازه</h2>
+    <div class="grid">
+      <div><label>اسم مشتری / دفتر *</label><input id="f-name" placeholder="مثلاً دفتر حقوقی آقای رضایی"></div>
+      <div><label>شماره موبایل</label><input id="f-phone" inputmode="tel" placeholder="0912..."></div>
+      <div><label>کد کامپیوتر مشتری (از صفحه فعال‌سازی برنامه‌اش)</label>
+        <input id="f-machine" dir="ltr" placeholder="XXXX-XXXX-XXXX-XXXX"></div>
+      <div><label>طرحی که خریده</label>
+        <select id="f-plan"><option value="standard">معمولی</option>
+        <option value="pro">حرفه‌ای</option></select></div>
+      <div><label>چقدر پول داده؟ (تومان)</label><input id="f-amount" inputmode="numeric" placeholder="مثلاً 4500000"></div>
+      <div><label>تاریخ خرید</label><input id="f-date" placeholder="مثلاً ۱۴۰۵/۱۰/۱۵"></div>
+      <div><label>کدام نسخه برنامه پیش اوست؟</label><input id="f-version" dir="ltr" placeholder="1.1.0"></div>
+      <div><label>یادداشت</label><input id="f-note" placeholder="هر چیزی که لازم است یادت بماند"></div>
+    </div>
+    <div class="row" style="margin-top:12px;">
+      <button id="btn-save">✅ ثبت مشتری</button>
+      <button class="soft hidden" id="btn-cancel">بی‌خیال ویرایش</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>👥 مشتری‌ها</h2>
+    <input id="search" placeholder="🔍 جست‌وجو: اسم یا شماره موبایل…" style="margin-bottom:12px;">
+    <div id="list"></div>
+    <p id="empty" class="meta hidden">هنوز مشتری‌ای ثبت نشده. از فرم بالا شروع کن.</p>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const faNum = (n) => Number(n || 0).toLocaleString('fa-IR');
+let state = { customers: [], totals: {}, settings: {} };
+let editingId = null;
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2200);
+}
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body) } : {});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'خطا شد');
+  return d;
+}
+function verOld(v, latest) {
+  if (!v || !latest) return false;
+  const a = String(v).split('.').map(Number), b = String(latest).split('.').map(Number);
+  if (a.some(isNaN) || b.some(isNaN)) return v !== latest;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) < (b[i] || 0)) return true;
+    if ((a[i] || 0) > (b[i] || 0)) return false;
+  }
+  return false;
+}
+
+function render() {
+  $('st-count').textContent = faNum(state.totals.count);
+  $('st-amount').textContent = faNum(state.totals.amount);
+  if (document.activeElement !== $('latest-version'))
+    $('latest-version').value = state.settings.latest_version || '';
+  $('secret-warn').classList.toggle('hidden', !(state.secret_is_default || !state.keygen_ready));
+  const q = $('search').value.trim();
+  const list = state.customers.filter(c =>
+    !q || (c.name + ' ' + (c.phone || '')).includes(q));
+  $('empty').classList.toggle('hidden', state.customers.length > 0);
+  $('list').innerHTML = list.map(c => `
+    <div class="cust">
+      <h3>${esc(c.name)}</h3>
+      <span class="chip ${c.plan === 'pro' ? 'pro' : ''}">${c.plan === 'pro' ? 'حرفه‌ای' : 'معمولی'}</span>
+      ${verOld(c.app_version, state.settings.latest_version)
+        ? '<span class="chip old">📦 نسخه‌اش قدیمی است</span>' : ''}
+      <div class="meta">
+        ${c.phone ? '📱 ' + esc(c.phone) + ' · ' : ''}${c.buy_date ? '📅 ' + esc(c.buy_date) + ' · ' : ''}
+        💰 ${faNum(c.amount)} تومان
+        ${c.app_version ? ' · نسخه ' + esc(c.app_version) : ''}
+        ${c.machine_code ? '<br>🖥️ کد کامپیوتر: <span dir="ltr">' + esc(c.machine_code) + '</span>' : ''}
+        ${c.note ? '<br>📝 ' + esc(c.note) : ''}
+      </div>
+      ${c.license_key ? `<div class="keybox">${esc(c.license_key)}</div>
+        <div class="meta">${c.license_days ? '⏳ ' + faNum(c.license_days) + ' روزه' : '♾️ دائمی'} ·
+        <button class="soft small" onclick="copyKey(${c.id})">📋 کپی کد</button></div>` : ''}
+      <div class="row" style="margin-top:10px;">
+        <div style="flex:2;"><label>کد کامپیوتر (برای ساخت کد)</label>
+          <input id="mc-${c.id}" dir="ltr" value="${esc(c.machine_code || '')}"></div>
+        <div><label>چند روزه؟ (خالی = دائمی)</label>
+          <input id="days-${c.id}" inputmode="numeric" placeholder="دائمی"></div>
+        <button onclick="makeKey(${c.id})">🔑 ساخت کد فعال‌سازی</button>
+        <button class="soft" onclick="editCust(${c.id})">✏️ ویرایش</button>
+        <button class="danger" onclick="delCust(${c.id})">🗑️ حذف</button>
+      </div>
+    </div>`).join('');
+}
+function esc(s) { const d = document.createElement('div');
+  d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+
+async function load() { state = await api('/api/state'); render(); }
+
+function formData() {
+  return { name: $('f-name').value, phone: $('f-phone').value,
+    machine_code: $('f-machine').value, plan: $('f-plan').value,
+    amount: $('f-amount').value, buy_date: $('f-date').value,
+    app_version: $('f-version').value, note: $('f-note').value };
+}
+function clearForm() {
+  ['f-name','f-phone','f-machine','f-amount','f-date','f-version','f-note']
+    .forEach(id => $(id).value = '');
+  $('f-plan').value = 'standard'; editingId = null;
+  $('form-title').textContent = '➕ مشتری تازه';
+  $('btn-save').textContent = '✅ ثبت مشتری';
+  $('btn-cancel').classList.add('hidden');
+}
+$('btn-save').onclick = async () => {
+  try {
+    await api(editingId ? `/api/customers/${editingId}` : '/api/customers', formData());
+    toast(editingId ? 'ذخیره شد ✅' : 'مشتری ثبت شد ✅');
+    clearForm(); await load();
+  } catch (e) { toast(e.message); }
+};
+$('btn-cancel').onclick = clearForm;
+window.editCust = (id) => {
+  const c = state.customers.find(x => x.id === id); if (!c) return;
+  $('f-name').value = c.name || ''; $('f-phone').value = c.phone || '';
+  $('f-machine').value = c.machine_code || ''; $('f-plan').value = c.plan || 'standard';
+  $('f-amount').value = c.amount || ''; $('f-date').value = c.buy_date || '';
+  $('f-version').value = c.app_version || ''; $('f-note').value = c.note || '';
+  editingId = id; $('form-title').textContent = '✏️ ویرایش مشتری';
+  $('btn-save').textContent = '💾 ذخیره'; $('btn-cancel').classList.remove('hidden');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+window.delCust = async (id) => {
+  if (!confirm('این مشتری پاک شود؟')) return;
+  await api(`/api/customers/${id}/delete`, {});
+  if (editingId === id) clearForm();
+  toast('پاک شد'); await load();
+};
+window.makeKey = async (id) => {
+  try {
+    const r = await api(`/api/customers/${id}/key`, {
+      machine_code: $('mc-' + id).value,
+      days: $('days-' + id).value });
+    toast('کد ساخته شد ✅');
+    try { await navigator.clipboard.writeText(r.key); toast('کد ساخته و کپی شد ✅'); } catch (e) {}
+    await load();
+  } catch (e) { toast(e.message); }
+};
+window.copyKey = async (id) => {
+  const c = state.customers.find(x => x.id === id);
+  try { await navigator.clipboard.writeText(c.license_key); toast('کپی شد ✅'); }
+  catch (e) { toast('کپی نشد؛ کد را دستی انتخاب کن'); }
+};
+$('btn-version').onclick = async () => {
+  await api('/api/settings', { latest_version: $('latest-version').value });
+  toast('ذخیره شد ✅'); await load();
+};
+$('search').oninput = render;
+load().catch(() => toast('پنل بارگذاری نشد'));
+</script>
+</body>
+</html>
