@@ -8,6 +8,7 @@ Env: HOST, PORT, STATIC_DIR, ASSISTANT_DATA_DIR, ASSISTANT_SESSION_TOKEN,
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import hmac
 import io
@@ -16,6 +17,7 @@ import math
 import os
 import platform
 import re
+import secrets
 import shutil
 import socket
 import sys
@@ -38,7 +40,7 @@ import crypto_vault
 import license as license_mod
 import prevention
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 
 # Ollama lives on THIS machine (loopback). Never route it through a
@@ -240,6 +242,10 @@ CREATE TABLE IF NOT EXISTS audit_events(id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE IF NOT EXISTS chat_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER, role TEXT, text TEXT, mode TEXT, sources TEXT,
   created_at TEXT);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL, display_name TEXT DEFAULT '',
+  pass_hash TEXT NOT NULL, role TEXT DEFAULT 'lawyer',
+  active INTEGER DEFAULT 1, created_at TEXT);
 """
 
 
@@ -258,6 +264,12 @@ def init_storage() -> None:
         if "online_allowed" not in cols:
             c.execute("ALTER TABLE cases ADD COLUMN online_allowed "
                       "INTEGER DEFAULT 0")
+        acols = [r[1] for r in c.execute("PRAGMA table_info(audit_events)")]
+        if "actor" not in acols:
+            c.execute("ALTER TABLE audit_events ADD COLUMN actor TEXT DEFAULT ''")
+        rcols = [r[1] for r in c.execute("PRAGMA table_info(receivables)")]
+        if "paid_at" not in rcols:
+            c.execute("ALTER TABLE receivables ADD COLUMN paid_at TEXT")
         for col, ddl in (
             ("client_phone", "TEXT DEFAULT ''"),
             ("client_national_id", "TEXT DEFAULT ''"),
@@ -691,17 +703,14 @@ async def session_guard(request: Request, call_next):
             return JSONResponse({"detail": "نشست نامعتبر است"}, status_code=401)
     if path.startswith("/api/") and path not in LICENSE_OPEN_PATHS \
             and path not in AUTH_OPEN_PATHS:
-        try:
-            with conn() as c:
-                has_pw = c.execute(
-                    "SELECT 1 FROM settings WHERE key='password_hash'"
-                ).fetchone()
-            if has_pw and not _unlocked:
-                return JSONResponse(
-                    {"detail": "برنامه قفل است؛ ابتدا رمز را وارد کنید.",
-                     "code": "AUTH_REQUIRED"}, status_code=403)
-        except Exception:
-            pass
+        user, err = _resolve_user(request)
+        if err is not None:
+            return err
+        request.state.user = user
+        _CURRENT_USER.set(user)
+        denied = _role_denied(request.method, path, user)
+        if denied is not None:
+            return denied
     if path.startswith("/api/") and path not in LICENSE_OPEN_PATHS:
         try:
             with conn() as c:
@@ -1086,6 +1095,43 @@ def list_cases():
         return out
 
 
+def _digits_only(v: str) -> str:
+    return re.sub(r"\D", "", prevention.digits_to_latin(str(v or "")))
+
+
+def find_conflicts(c: sqlite3.Connection, client: str = "", phone: str = "",
+                   national_id: str = "", exclude_id: int | None = None
+                   ) -> list[dict]:
+    """Possible conflict of interest: the same person already appears in
+    another case (same national id / phone / exact client name). This is
+    only a heads-up for a human to review — never a verdict."""
+    np_ = _digits_only(phone)
+    np_ = np_[-10:] if len(np_) > 10 else np_
+    nn = _digits_only(national_id)
+    nc = normalize_text(client or "")
+    if not (np_ or nn or nc):
+        return []
+    out = []
+    for row in c.execute(
+            "SELECT id,title,client,client_phone,client_national_id "
+            "FROM cases"):
+        if exclude_id and row[0] == exclude_id:
+            continue
+        matched = []
+        if nn and _digits_only(_dec(row[4])) == nn:
+            matched.append("کد ملی")
+        dp = _digits_only(_dec(row[3]))
+        dp = dp[-10:] if len(dp) > 10 else dp
+        if np_ and dp == np_:
+            matched.append("تلفن")
+        if nc and normalize_text(row[2] or "") == nc:
+            matched.append("نام موکل")
+        if matched:
+            out.append({"case_id": row[0], "title": row[1],
+                        "client": row[2], "matched": matched})
+    return out
+
+
 @app.post("/api/cases")
 def create_case(body: CaseIn):
     now = datetime.now().isoformat(timespec="seconds")
@@ -1095,7 +1141,12 @@ def create_case(body: CaseIn):
             "case_number,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
             (body.title, body.client, _enc(body.client_phone),
              _enc(body.client_national_id), body.case_number, now, now))
-        return {"id": cur.lastrowid, "title": body.title, "client": body.client}
+        new_id = cur.lastrowid
+        conflicts = find_conflicts(c, body.client, body.client_phone,
+                                   body.client_national_id, exclude_id=new_id)
+        _audit(new_id, "case_created", f"پرونده «{body.title}» ساخته شد", db=c)
+        return {"id": new_id, "title": body.title, "client": body.client,
+                "conflicts": conflicts}
 
 
 # ------------------------------------------------- case package (export/import)
@@ -1285,8 +1336,11 @@ def update_case(case_id: int, body: CaseUpdate):
             (body.client, _enc(body.client_phone),
              _enc(body.client_national_id),
              body.case_number, body.status, body.notes, now, case_id))
+        conflicts = find_conflicts(c, body.client, body.client_phone,
+                                   body.client_national_id,
+                                   exclude_id=case_id)
         _audit(case_id, "case_updated", db=c)
-    return {"updated": True}
+    return {"updated": True, "conflicts": conflicts}
 
 
 @app.delete("/api/cases/{case_id}")
@@ -1434,9 +1488,13 @@ def create_sample(case_id: int | None = None):
 def _audit(case_id: int | None, event: str, detail: str = "",
            db: sqlite3.Connection | None = None) -> None:
     """Activity log WITHOUT document text (privacy rule)."""
-    sql = ("INSERT INTO audit_events(case_id,event,detail,created_at) "
-           "VALUES(?,?,?,?)")
-    params = (case_id, event, detail,
+    user = _CURRENT_USER.get(None)
+    actor = ""
+    if user:
+        actor = user.get("display_name") or user.get("username") or ""
+    sql = ("INSERT INTO audit_events(case_id,event,detail,actor,created_at) "
+           "VALUES(?,?,?,?,?)")
+    params = (case_id, event, detail, actor,
               datetime.now().isoformat(timespec="seconds"))
     try:
         if db is not None:
@@ -1452,10 +1510,11 @@ def _audit(case_id: int | None, event: str, detail: str = "",
 def audit_list(case_id: int):
     with conn() as c:
         rows = c.execute(
-            "SELECT event,detail,created_at FROM audit_events "
+            "SELECT event,detail,actor,created_at FROM audit_events "
             "WHERE case_id=? OR case_id IS NULL ORDER BY id DESC LIMIT 100",
             (case_id,)).fetchall()
-    return [{"event": r[0], "detail": r[1], "created_at": r[2]} for r in rows]
+    return [{"event": r[0], "detail": r[1], "actor": r[2],
+             "created_at": r[3]} for r in rows]
 
 
 def _save_chat(case_id: int | None, role: str, text: str,
@@ -1755,16 +1814,28 @@ def pay_receivable(recv_id: int):
                         (recv_id,)).fetchone()
         if not row:
             raise HTTPException(404, "مبلغ یافت نشد")
-        c.execute("UPDATE receivables SET status='paid' WHERE id=?", (recv_id,))
+        c.execute("UPDATE receivables SET status='paid', paid_at=? "
+                  "WHERE id=?",
+                  (datetime.now().isoformat(timespec="seconds"), recv_id))
         touch_case(c, row[0])
         _audit(row[0], "receivable_paid", f"دریافتنی #{recv_id} پرداخت شد", db=c)
         return {"paid": True, "dashboard": prevention.build_dashboard(c, row[0])}
 
 
-# ------------------------------------------------------------ auth (PIN)
+# --------------------------------------- auth, users & roles (phase 3)
+# Two modes:
+#  * legacy single-password mode (no user rows yet): the shared app
+#    password unlocks everything and the "user" is a synthetic مدیر.
+#  * team mode (users exist): username+password login, per-user token,
+#    roles مدیر/وکیل/منشی enforced in middleware. Sessions live in memory;
+#    a restart simply asks everyone to log in again.
 _unlocked = False
 AUTH_OPEN_PATHS = {"/api/auth/status", "/api/auth/login"}
 
+USER_ROLES = {"admin": "مدیر", "lawyer": "وکیل", "secretary": "منشی"}
+_sessions: dict[str, int] = {}  # user token -> user id
+_CURRENT_USER: "contextvars.ContextVar[dict | None]" = \
+    contextvars.ContextVar("current_user", default=None)
 
 _PBKDF2_ITERS = 210_000
 
@@ -1795,12 +1866,102 @@ def _pw_verify(password: str, stored: str) -> bool:
     return hmac.compare_digest(_pw_hash(password, salt), digest)
 
 
+def _legacy_user() -> dict:
+    return {"id": 0, "username": "مدیر", "display_name": "مدیر دفتر",
+            "role": "admin", "role_fa": "مدیر", "active": True,
+            "legacy": True}
+
+
+def _user_public(row) -> dict:
+    d = dict(row)
+    return {"id": d["id"], "username": d["username"],
+            "display_name": d.get("display_name") or d["username"],
+            "role": d["role"],
+            "role_fa": USER_ROLES.get(d["role"], d["role"]),
+            "active": bool(d.get("active", 1))}
+
+
+def _resolve_user(request: Request):
+    """(user, None) when authorized, else (None, error response)."""
+    try:
+        with conn() as c:
+            row = c.execute("SELECT * FROM users LIMIT 1").fetchone()
+            has_users = row is not None
+            if has_users:
+                uid = _sessions.get(request.headers.get("x-user-token", ""))
+                if uid:
+                    u = c.execute(
+                        "SELECT * FROM users WHERE id=? AND active=1",
+                        (uid,)).fetchone()
+                    if u:
+                        return _user_public(u), None
+                return None, JSONResponse(
+                    {"detail": "برای ادامه، با نام کاربری خود وارد شوید.",
+                     "code": "AUTH_REQUIRED"}, status_code=403)
+            has_pw = c.execute(
+                "SELECT 1 FROM settings WHERE key='password_hash'"
+            ).fetchone()
+    except Exception:
+        return _legacy_user(), None  # never brick the app on a DB hiccup
+    if has_pw and not _unlocked:
+        return None, JSONResponse(
+            {"detail": "برنامه قفل است؛ ابتدا رمز را وارد کنید.",
+             "code": "AUTH_REQUIRED"}, status_code=403)
+    return _legacy_user(), None
+
+
+# Non-admin roles may not touch these (method, path-prefix/regex, roles).
+_ROLE_RULES = [
+    ("DELETE", re.compile(r"^/api/cases/\d+$"), {"admin", "lawyer"}),
+    ("DELETE", re.compile(r"^/api/documents/\d+$"), {"admin", "lawyer"}),
+    ("DELETE", re.compile(r"^/api/deadlines/\d+$"), {"admin", "lawyer"}),
+    ("*", re.compile(r"^/api/system/backup"), {"admin"}),
+    ("POST", re.compile(r"^/api/settings/(online|server)$"), {"admin"}),
+    ("POST", re.compile(r"^/api/auth/set$"), {"admin"}),
+    ("POST", re.compile(r"^/api/cases/import$"), {"admin", "lawyer"}),
+    ("GET", re.compile(r"^/api/finance"), {"admin", "lawyer"}),
+]
+
+
+def _role_denied(method: str, path: str, user: dict | None):
+    role = (user or {}).get("role", "admin")
+    if role == "admin":
+        return None
+    if path.startswith("/api/users") \
+            and not path.startswith("/api/users/me"):
+        return JSONResponse(
+            {"detail": "مدیریت کاربران فقط برای مدیر است.",
+             "code": "FORBIDDEN"}, status_code=403)
+    for m, rx, roles in _ROLE_RULES:
+        if (m == "*" or m == method) and rx.match(path) \
+                and role not in roles:
+            return JSONResponse(
+                {"detail": "سطح دسترسی شما برای این کار کافی نیست.",
+                 "code": "FORBIDDEN"}, status_code=403)
+    return None
+
+
 @app.get("/api/auth/status")
-def auth_status():
+def auth_status(request: Request):
     with conn() as c:
-        row = c.execute("SELECT value FROM settings WHERE key='password_hash'"
-                        ).fetchone()
-    return {"has_password": bool(row), "unlocked": _unlocked or not row}
+        has_pw = c.execute(
+            "SELECT 1 FROM settings WHERE key='password_hash'").fetchone()
+        has_users = c.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+        user = None
+        if has_users:
+            uid = _sessions.get(request.headers.get("x-user-token", ""))
+            if uid:
+                row = c.execute(
+                    "SELECT * FROM users WHERE id=? AND active=1",
+                    (uid,)).fetchone()
+                if row:
+                    user = _user_public(row)
+    unlocked = (user is not None) if has_users else (_unlocked or not has_pw)
+    if not has_users and unlocked:
+        user = _legacy_user()
+    return {"has_password": bool(has_pw), "has_users": bool(has_users),
+            "unlocked": unlocked, "user": user,
+            "legacy": not has_users}
 
 
 class PasswordIn(BaseModel):
@@ -1820,15 +1981,33 @@ def auth_set(body: PasswordIn):
     return {"set": True, "unlocked": True}
 
 
+class LoginIn(BaseModel):
+    username: str = ""
+    password: str
+
+
 @app.post("/api/auth/login")
-def auth_login(body: PasswordIn):
+def auth_login(body: LoginIn):
     global _unlocked
     with conn() as c:
+        has_users = c.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+        if has_users:
+            row = c.execute("SELECT * FROM users WHERE username=?",
+                            (body.username.strip(),)).fetchone()
+            if not row or not row["active"] \
+                    or not _pw_verify(body.password, row["pass_hash"]):
+                raise HTTPException(401, "نام کاربری یا رمز نادرست است.")
+            token = secrets.token_hex(32)
+            _sessions[token] = row["id"]
+            user = _user_public(row)
+            _CURRENT_USER.set(user)
+            _audit(None, "user_login", f"ورود کاربر «{row['username']}»")
+            return {"unlocked": True, "token": token, "user": user}
         row = c.execute("SELECT value FROM settings WHERE key='password_hash'"
                         ).fetchone()
     if not row:
         _unlocked = True
-        return {"unlocked": True}
+        return {"unlocked": True, "legacy": True}
     if not _pw_verify(body.password, row[0]):
         raise HTTPException(401, "رمز نادرست است.")
     if not row[0].startswith("pbkdf2$"):  # transparent upgrade on login
@@ -1838,7 +2017,200 @@ def auth_login(body: PasswordIn):
                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                       (_pw_store(body.password),))
     _unlocked = True
-    return {"unlocked": True}
+    return {"unlocked": True, "legacy": True}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request):
+    global _unlocked
+    _sessions.pop(request.headers.get("x-user-token", ""), None)
+    _unlocked = False
+    return {"unlocked": False}
+
+
+# ------------------------------------------------------------------ users
+class UserIn(BaseModel):
+    username: str
+    display_name: str = ""
+    password: str
+    role: str = "lawyer"
+
+
+class UserPatchIn(BaseModel):
+    display_name: str | None = None
+    role: str | None = None
+    active: bool | None = None
+    password: str | None = None
+
+
+@app.get("/api/users")
+def users_list():
+    with conn() as c:
+        return [_user_public(r) for r in c.execute(
+            "SELECT * FROM users ORDER BY id")]
+
+
+@app.get("/api/users/me")
+def users_me(request: Request):
+    return getattr(request.state, "user", None) or _legacy_user()
+
+
+@app.get("/api/team")
+def team_list():
+    """Active users for assignee pickers (any signed-in role may read)."""
+    with conn() as c:
+        rows = c.execute(
+            "SELECT id,username,display_name,role FROM users "
+            "WHERE active=1 ORDER BY id").fetchall()
+    return [{"id": r[0], "username": r[1],
+             "name": r[2] or r[1], "role": r[3]} for r in rows]
+
+
+@app.post("/api/users")
+def users_create(body: UserIn):
+    username = body.username.strip()
+    if len(username) < 2:
+        raise HTTPException(400, "نام کاربری باید دست‌کم ۲ نویسه باشد.")
+    if body.role not in USER_ROLES:
+        raise HTTPException(400, "نقش نامعتبر است.")
+    if len(body.password) < 6:
+        raise HTTPException(400, "رمز باید دست‌کم ۶ نویسه باشد.")
+    now = datetime.now().isoformat(timespec="seconds")
+    with conn() as c:
+        if c.execute("SELECT 1 FROM users WHERE username=?",
+                     (username,)).fetchone():
+            raise HTTPException(409, "این نام کاربری قبلاً گرفته شده است.")
+        cur = c.execute(
+            "INSERT INTO users(username,display_name,pass_hash,role,active,"
+            "created_at) VALUES(?,?,?,?,1,?)",
+            (username, body.display_name.strip() or username,
+             _pw_store(body.password), body.role, now))
+        row = c.execute("SELECT * FROM users WHERE id=?",
+                        (cur.lastrowid,)).fetchone()
+        _audit(None, "user_created",
+               f"کاربر «{username}» با نقش {USER_ROLES[body.role]} ساخته شد",
+               db=c)
+        return _user_public(row)
+
+
+@app.patch("/api/users/{user_id}")
+def users_update(user_id: int, body: UserPatchIn):
+    with conn() as c:
+        row = c.execute("SELECT * FROM users WHERE id=?",
+                        (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "کاربر یافت نشد.")
+        if body.role is not None and body.role not in USER_ROLES:
+            raise HTTPException(400, "نقش نامعتبر است.")
+        loses_admin = row["role"] == "admin" and bool(row["active"]) and (
+            (body.role is not None and body.role != "admin")
+            or body.active is False)
+        if loses_admin:
+            others = c.execute(
+                "SELECT COUNT(*) FROM users WHERE role='admin' "
+                "AND active=1 AND id<>?", (user_id,)).fetchone()[0]
+            if not others:
+                raise HTTPException(
+                    400, "دفتر دست‌کم به یک مدیر فعال نیاز دارد.")
+        updates, params = [], []
+        if body.display_name is not None:
+            updates.append("display_name=?")
+            params.append(body.display_name.strip() or row["username"])
+        if body.role is not None:
+            updates.append("role=?")
+            params.append(body.role)
+        if body.active is not None:
+            updates.append("active=?")
+            params.append(1 if body.active else 0)
+        if body.password:
+            if len(body.password) < 6:
+                raise HTTPException(400, "رمز باید دست‌کم ۶ نویسه باشد.")
+            updates.append("pass_hash=?")
+            params.append(_pw_store(body.password))
+        if updates:
+            c.execute(f"UPDATE users SET {', '.join(updates)} WHERE id=?",
+                      (*params, user_id))
+        _audit(None, "user_updated", f"کاربر #{user_id} ویرایش شد", db=c)
+        return _user_public(c.execute(
+            "SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+
+class MyPasswordIn(BaseModel):
+    current: str
+    new: str
+
+
+@app.post("/api/users/me/password")
+def users_me_password(body: MyPasswordIn, request: Request):
+    user = getattr(request.state, "user", None) or _legacy_user()
+    if user.get("legacy"):
+        raise HTTPException(
+            400, "در حالت تک‌کاربره، رمز از کارت «رمز ورود برنامه» عوض می‌شود.")
+    if len(body.new) < 6:
+        raise HTTPException(400, "رمز باید دست‌کم ۶ نویسه باشد.")
+    with conn() as c:
+        row = c.execute("SELECT pass_hash FROM users WHERE id=?",
+                        (user["id"],)).fetchone()
+        if not row or not _pw_verify(body.current, row[0]):
+            raise HTTPException(401, "رمز فعلی نادرست است.")
+        c.execute("UPDATE users SET pass_hash=? WHERE id=?",
+                  (_pw_store(body.new), user["id"]))
+    _audit(None, "user_password", "رمز خود را عوض کرد")
+    return {"changed": True}
+
+
+# ----------------------------------------------------------------- finance
+@app.get("/api/finance/summary")
+def finance_summary():
+    """Whole-office money picture (مدیر/وکیل). Sums stay per-currency;
+    paid_this_month counts rows whose paid_at falls in the current
+    Jalali month (older paid rows without paid_at still count in totals)."""
+    today = datetime.now().date()
+    ty, tm, _td = (int(x) for x in
+                   prevention.gregorian_to_jalali(today).split("/"))
+    with conn() as c:
+        rows = c.execute(
+            "SELECT r.id, r.case_id, cs.title, r.amount, r.currency, "
+            "r.status, r.due_date, r.paid_at FROM receivables r "
+            "JOIN cases cs ON cs.id = r.case_id").fetchall()
+    by_currency: dict[str, dict] = {}
+    per_case: dict[tuple, dict] = {}
+    month_paid: dict[str, int] = {}
+    for r in rows:
+        amount = r[3] or 0
+        cur = by_currency.setdefault(r[4] or "ریال", {
+            "currency": r[4] or "ریال", "unpaid": 0, "paid": 0,
+            "overdue": 0, "open_count": 0, "paid_count": 0})
+        key = (r[1], r[4] or "ریال")
+        case = per_case.setdefault(key, {
+            "case_id": r[1], "title": r[2], "currency": r[4] or "ریال",
+            "unpaid": 0, "paid": 0, "overdue": 0})
+        overdue = r[5] != "paid" and r[6] and r[6] < today.isoformat()
+        if r[5] == "paid":
+            cur["paid"] += amount
+            cur["paid_count"] += 1
+            case["paid"] += amount
+            if r[7]:
+                py, pm, _pd = (int(x) for x in prevention
+                               .gregorian_to_jalali(
+                                   datetime.fromisoformat(r[7]).date())
+                               .split("/"))
+                if (py, pm) == (ty, tm):
+                    month_paid[r[4] or "ریال"] = \
+                        month_paid.get(r[4] or "ریال", 0) + amount
+        else:
+            cur["unpaid"] += amount
+            cur["open_count"] += 1
+            case["unpaid"] += amount
+            if overdue:
+                cur["overdue"] += amount
+                case["overdue"] += 1
+    return {"by_currency": list(by_currency.values()),
+            "per_case": sorted(per_case.values(),
+                               key=lambda x: -x["unpaid"]),
+            "month": {"jalali": f"{ty}/{tm:02d}",
+                      "paid": [{"currency": k, "amount": v}
+                               for k, v in month_paid.items()]}}
 
 
 def _require_pro(feature: str) -> None:

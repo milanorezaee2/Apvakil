@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>سندیار — دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css?v=14">
+<link rel="stylesheet" href="/static/styles.css?v=15">
 </head>
 <body data-view="home">
   <!-- Frameless title bar -->
@@ -37,11 +37,16 @@
       <div class="nav-label">پیگیری کارها</div>
       <button id="nav-prevention" class="nav-btn">🛡️ مهلت‌ها و هشدارها <span id="alert-badge" class="badge hidden">۰</span></button>
       <button id="nav-calendar" class="nav-btn">📅 تقویم</button>
+      <button id="nav-finance" class="nav-btn">💰 مالی دفتر</button>
 
       <div class="nav-label">امکانات</div>
       <button id="nav-tools" class="nav-btn">🧰 ابزار اسناد</button>
       <button id="nav-settings" class="nav-btn">⚙️ تنظیمات</button>
 
+      <div id="user-chip" class="user-chip hidden">
+        <span id="user-chip-text"></span>
+        <button id="btn-logout" title="خروج از حساب">🚪 خروج</button>
+      </div>
       <div class="sidenav-foot">🔒 اسناد شما هرگز از این رایانه خارج نمی‌شوند.</div>
     </aside>
 
@@ -76,6 +81,12 @@
               <span class="hc-icon">📅</span>
               <span class="hc-title">تقویم</span>
               <span class="hc-desc">مهلت‌ها و کارها را روی تقویم شمسی ببینید.</span>
+            </button>
+
+            <button class="home-card c-emerald" data-goto="finance">
+              <span class="hc-icon">💰</span>
+              <span class="hc-title">مالی دفتر</span>
+              <span class="hc-desc">جمع دریافتنی‌ها، پرداخت‌شده‌ها و عقب‌افتاده‌های همه پرونده‌ها در یک نگاه. (مدیر و وکیل)</span>
             </button>
 
             <button class="home-card c-teal" data-goto="tools">
@@ -231,6 +242,12 @@
         <div id="cal-day-detail" class="pv-card"></div>
       </section>
 
+      <!-- Office finance (manager/lawyer) -->
+      <section id="view-finance" class="view hidden">
+        <div class="page-head"><h2>💰 مالی دفتر</h2><p class="muted">تصویر کلی پول دفتر: چقدر طلب دارید، چقدر گرفته‌اید، چه چیزی عقب افتاده است.</p></div>
+        <div id="finance-root"><p class="muted">در حال بارگذاری…</p></div>
+      </section>
+
       <!-- Document tools -->
       <section id="view-tools" class="view hidden">
         <div class="page-head"><h2>🧰 ابزار اسناد</h2><p class="muted">خلاصه‌سازی، مقایسه، خواندن اسکن و ساختن نامه از روی اسناد.</p></div>
@@ -276,6 +293,32 @@
           <input id="new-password" type="password" placeholder="رمز جدید (دست‌کم ۶ نویسه)">
           <button data-tool="set-password">ذخیره رمز</button>
           <p class="muted">با رمز، هر بار برنامه باز شود اول رمز می‌خواهد.</p>
+        </div>
+        <div class="pv-card hidden" id="users-card">
+          <h3>👥 کاربران دفتر و نقش‌ها</h3>
+          <p class="muted" id="users-legacy-note">هنوز برای هیچ‌کس حساب نساخته‌اید؛ برنامه با یک رمز مشترک باز می‌شود. اولین کاربر با نقش «مدیر» را بسازید تا از آن به بعد هرکس با نام کاربری خودش وارد شود و در «گزارش کارها» معلوم باشد چه کسی چه کاری کرده است.</p>
+          <div id="users-list"></div>
+          <div class="tool-row">
+            <input id="u-username" dir="ltr" placeholder="نام کاربری (مثل vakil1)">
+            <input id="u-name" placeholder="نام نمایشی (مثل خانم کریمی)">
+          </div>
+          <div class="tool-row">
+            <input id="u-password" type="password" placeholder="رمز (دست‌کم ۶ نویسه)">
+            <select id="u-role">
+              <option value="admin">مدیر — همه دسترسی‌ها</option>
+              <option value="lawyer" selected>وکیل — پرونده‌ها و مالی</option>
+              <option value="secretary">منشی — کار روزانه، بدون حذف و مالی</option>
+            </select>
+            <button class="confirm" data-tool="user-add">＋ ساخت کاربر</button>
+          </div>
+          <div id="my-password-box" class="hidden">
+            <h4>🔑 رمز خودم</h4>
+            <div class="tool-row">
+              <input id="my-cur-password" type="password" placeholder="رمز فعلی">
+              <input id="my-new-password" type="password" placeholder="رمز تازه">
+              <button data-tool="my-password">عوض کردن رمز من</button>
+            </div>
+          </div>
         </div>
         <div class="pv-card">
           <h3>🌐 حالت آنلاین (اختیاری)</h3>
@@ -337,7 +380,8 @@
   <div id="auth-overlay" class="hidden">
     <div class="license-box">
       <h2>🔐 برنامه قفل است</h2>
-      <p>رمز ورود را وارد کنید:</p>
+      <p>برای ادامه وارد شوید:</p>
+      <input id="auth-username" class="hidden" dir="ltr" placeholder="نام کاربری">
       <input id="auth-password" type="password" placeholder="رمز ورود">
       <button id="btn-auth-login" class="primary block">باز کردن</button>
     </div>
@@ -370,8 +414,8 @@
   </div>
 
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js?v=14"></script>
-  <script src="/static/renderer.js?v=14"></script>
-  <script src="/static/tools.js?v=14"></script>
+  <script src="/static/prevention.js?v=15"></script>
+  <script src="/static/renderer.js?v=15"></script>
+  <script src="/static/tools.js?v=15"></script>
 </body>
 </html>

@@ -17,8 +17,12 @@
   async function checkAuth() {
     try {
       const s = await api('/api/auth/status');
-      if (s.has_password && !s.unlocked) {
+      window._authState = s;
+      if (!s.unlocked) {
         $('auth-overlay').classList.remove('hidden');
+        $('auth-username').classList.toggle('hidden', !s.has_users);
+        $('auth-password').placeholder = s.has_users
+          ? 'رمز ورود شما' : 'رمز ورود';
         return false;
       }
     } catch (e) { /* never brick the UI */ }
@@ -27,12 +31,22 @@
 
   async function login() {
     try {
-      await api('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ password: $('auth-password').value }) });
+      const body = { password: $('auth-password').value };
+      if (!$('auth-username').classList.contains('hidden')) {
+        body.username = $('auth-username').value.trim();
+      }
+      const r = await api('/api/auth/login', {
+        method: 'POST', body: JSON.stringify(body) });
+      if (r.token) localStorage.setItem('sy_user_token', r.token);
       $('auth-overlay').classList.add('hidden');
       location.reload();
     } catch (e) { toast(e.message); }
+  }
+
+  async function logout() {
+    try { await api('/api/auth/logout', { method: 'POST' }); } catch (e) { /* best effort */ }
+    localStorage.removeItem('sy_user_token');
+    location.reload();
   }
 
   // -------------------------------------------------------------- reminders
@@ -205,6 +219,32 @@
         const r = await api('/api/system/backup', { method: 'POST' });
         toast(`پشتیبان ساخته شد: ${r.name}`);
         listBackups();
+      } else if (act === 'user-add') {
+        const username = $('u-username').value.trim();
+        const password = $('u-password').value;
+        if (!username || !password) return toast('نام کاربری و رمز را بنویسید.');
+        const wasLegacy = !!(window._me && window._me.legacy);
+        await api('/api/users', {
+          method: 'POST',
+          body: JSON.stringify({ username,
+            display_name: $('u-name').value.trim(), password,
+            role: $('u-role').value }) });
+        ['u-username', 'u-name', 'u-password'].forEach((i) => { $(i).value = ''; });
+        if (wasLegacy) {
+          toast('کاربر ساخته شد؛ حالا با نام کاربری و رمز همان کاربر وارد شوید.');
+          setTimeout(() => logout(), 1200);
+          return;
+        }
+        toast('کاربر ساخته شد ✅');
+        loadUsers();
+      } else if (act === 'my-password') {
+        await api('/api/users/me/password', {
+          method: 'POST',
+          body: JSON.stringify({ current: $('my-cur-password').value,
+                                 new: $('my-new-password').value }) });
+        $('my-cur-password').value = '';
+        $('my-new-password').value = '';
+        toast('رمز شما عوض شد ✅');
       } else if (act === 'set-password') {
         await api('/api/auth/set', {
           method: 'POST',
@@ -273,9 +313,104 @@
       '<li class="muted">هنوز پشتیبانی نیست.</li>';
   }
 
+  // ---------------------------------------------------- users (manager)
+  const ROLE_FA = { admin: 'مدیر', lawyer: 'وکیل', secretary: 'منشی' };
+
+  async function loadUsers() {
+    const card = $('users-card');
+    if (!card) return;
+    const me = window._me
+      || await api('/api/users/me').catch(() => null);
+    const isAdmin = !!(me && me.role === 'admin');
+    card.classList.toggle('hidden', !isAdmin);
+    const myBox = $('my-password-box');
+    if (myBox) myBox.classList.toggle('hidden', !(me && !me.legacy));
+    if (!isAdmin) return;
+    const list = $('users-list');
+    try {
+      const users = await api('/api/users');
+      $('users-legacy-note').classList.toggle('hidden', users.length > 0);
+      list.innerHTML = users.map((u) => `
+        <div class="users-row">
+          <span class="u-name${u.active ? '' : ' u-off'}">${esc(u.display_name)}</span>
+          <span class="muted" dir="ltr">${esc(u.username)}</span>
+          <select data-uid="${u.id}" class="u-role-sel" ${u.active ? '' : 'disabled'}>
+            ${['admin', 'lawyer', 'secretary'].map((r) =>
+              `<option value="${r}" ${r === u.role ? 'selected' : ''}>${ROLE_FA[r]}</option>`).join('')}
+          </select>
+          <button data-uact="toggle" data-uid="${u.id}">${u.active ? 'غیرفعال کردن' : 'فعال کردن'}</button>
+          <button data-uact="password" data-uid="${u.id}">رمز تازه</button>
+          ${u.active ? '' : '<span class="muted">(غیرفعال)</span>'}
+        </div>`).join('') || '<p class="muted">هنوز کاربری نیست.</p>';
+      list.querySelectorAll('.u-role-sel').forEach((sel) => {
+        sel.addEventListener('change', async () => {
+          try {
+            await api(`/api/users/${sel.dataset.uid}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ role: sel.value }) });
+            toast('نقش ذخیره شد ✅');
+          } catch (e) { toast(e.message); loadUsers(); }
+        });
+      });
+      list.querySelectorAll('button[data-uact]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const uid = btn.dataset.uid;
+          try {
+            if (btn.dataset.uact === 'toggle') {
+              const users2 = await api('/api/users');
+              const u = users2.find((x) => x.id === Number(uid));
+              await api(`/api/users/${uid}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ active: !(u && u.active) }) });
+            } else {
+              const pw = prompt('رمز تازه این کاربر (دست‌کم ۶ نویسه):');
+              if (!pw) return;
+              await api(`/api/users/${uid}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ password: pw }) });
+              toast('رمز تازه گذاشته شد ✅');
+            }
+            loadUsers();
+          } catch (e) { toast(e.message); }
+        });
+      });
+    } catch (e) { /* card simply stays empty for non-managers */ }
+  }
+
+  // ------------------------------------------------------------- finance
+  const fmtMoney = (n) => Number(n || 0).toLocaleString('fa-IR');
+
+  async function renderFinance() {
+    const root = $('finance-root');
+    if (!root) return;
+    try {
+      const f = await api('/api/finance/summary');
+      const monthPaid = {};
+      (f.month.paid || []).forEach((m) => { monthPaid[m.currency] = m.amount; });
+      const cards = f.by_currency.map((c) => `
+        <div class="fin-grid">
+          <div class="fin-card danger">طلب دفتر (${esc(c.currency)}) — پرداخت‌نشده<b>${fmtMoney(c.unpaid)}</b></div>
+          <div class="fin-card danger">از آن عقب‌افتاده<b>${fmtMoney(c.overdue)}</b></div>
+          <div class="fin-card good">گرفته‌شده تا امروز<b>${fmtMoney(c.paid)}</b></div>
+          <div class="fin-card good">گرفته‌شده این ماه (${esc(f.month.jalali)})<b>${fmtMoney(monthPaid[c.currency] || 0)}</b></div>
+        </div>`).join('');
+      const rows = f.per_case.map((r) => `
+        <tr><td>${esc(r.title)}</td><td>${esc(r.currency)}</td>
+        <td>${fmtMoney(r.unpaid)}</td><td>${fmtMoney(r.paid)}</td>
+        <td>${r.overdue ? faNum(r.overdue) + ' مورد' : '—'}</td></tr>`).join('');
+      root.innerHTML = (cards || '<p class="muted">هنوز مبلغی ثبت نشده است.</p>') + `
+        <div class="pv-card"><h3>به تفکیک پرونده</h3>
+        <table class="pv"><tr><th>پرونده</th><th>ارز</th><th>طلب (پرداخت‌نشده)</th><th>گرفته‌شده</th><th>عقب‌افتاده</th></tr>
+        ${rows || '<tr><td colspan="5" class="muted">موردی نیست.</td></tr>'}</table>
+        <p class="muted">این فقط جمع مبالغی است که از اسناد استخراج و ثبت شده‌اند؛ گزارش حسابداری رسمی نیست.</p></div>`;
+    } catch (e) {
+      root.innerHTML = '<p class="muted">داشبورد مالی فقط برای مدیر و وکیل نمایش داده می‌شود.</p>';
+    }
+  }
+
   function switchView(view) {
     document.body.dataset.view = view;
-    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings'].forEach((v) => {
+    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings', 'finance'].forEach((v) => {
       const el = document.getElementById(`view-${v}`);
       if (el) el.classList.toggle('hidden', v !== view);
       const nav = document.getElementById(`nav-${v}`);
@@ -283,7 +418,8 @@
     });
     if (view === 'calendar') renderCalendar();
     if (view === 'tools') { fillDocSelectors(); }
-    if (view === 'settings') { listBackups(); loadOnline(); loadLan(); loadServerCfg(); }
+    if (view === 'settings') { listBackups(); loadOnline(); loadLan(); loadServerCfg(); loadUsers(); }
+    if (view === 'finance') renderFinance();
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
@@ -294,10 +430,12 @@
     $('auth-password').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') login();
     });
-    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings'].forEach((v) => {
+    ['home', 'cases', 'chat', 'freechat', 'prevention', 'calendar', 'tools', 'settings', 'finance'].forEach((v) => {
       const nav = $(`nav-${v}`);
       if (nav) nav.addEventListener('click', () => switchView(v), true);
     });
+    const logoutBtn = $('btn-logout');
+    if (logoutBtn) logoutBtn.onclick = logout;
     $('cal-prev').onclick = () => {
       calMonth -= 1; if (calMonth < 1) { calMonth = 12; calYear -= 1; }
       renderCalendar();

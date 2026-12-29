@@ -20,6 +20,8 @@
   async function api(path, options = {}) {
     const headers = { ...(options.headers || {}) };
     if (session.token) headers['X-Session-Token'] = session.token;
+    const userToken = localStorage.getItem('sy_user_token');
+    if (userToken) headers['X-User-Token'] = userToken;
     if (options.body && typeof options.body === 'string') {
       headers['Content-Type'] = 'application/json';
     }
@@ -33,6 +35,14 @@
   window._api = (...args) => api(...args);
   window._toast = (...args) => toast(...args);
   window._currentCaseId = () => currentCaseId;
+
+  function warnConflicts(conflicts) {
+    if (!conflicts || !conflicts.length) return;
+    const lines = conflicts.map((x) =>
+      `• پرونده «${x.title}» — مطابقت: ${x.matched.join('، ')}`).join('\n');
+    alert('⚠️ هشدار بررسی تعارض منافع\n\nاین شخص در پرونده دیگری هم دیده می‌شود:\n'
+      + lines + '\n\nکار انجام شد، اما لطفاً خودتان بررسی کنید که تعارض منافع نباشد.');
+  }
 
   function toast(text) {
     const el = $('toast');
@@ -68,6 +78,29 @@
       $('status-service').className = 'bad';
     }
   }
+
+  async function loadMe() {
+    try {
+      const me = await api('/api/users/me');
+      window._me = me;
+      const chip = $('user-chip');
+      if (chip && me) {
+        chip.classList.remove('hidden');
+        $('user-chip-text').textContent =
+          `👤 ${me.display_name} (${me.role_fa})`;
+      }
+      if (me && me.role === 'secretary') {
+        const nf = $('nav-finance');
+        if (nf) nf.classList.add('hidden');
+      }
+    } catch (e) { /* lock screen: after login the page reloads anyway */ }
+  }
+
+  async function loadTeam() {
+    try { window._teamList = await api('/api/team'); }
+    catch (e) { window._teamList = window._teamList || []; }
+  }
+  window._reloadTeam = loadTeam;
 
   // ----------------------------------------------------------------- cases
   async function loadCases() {
@@ -144,7 +177,7 @@
   async function saveClientInfo() {
     if (!currentCaseId) return toast('ابتدا یک پرونده انتخاب کنید.');
     try {
-      await api(`/api/cases/${currentCaseId}`, {
+      const saved = await api(`/api/cases/${currentCaseId}`, {
         method: 'PATCH',
         body: JSON.stringify({
           client: $('ci-client').value.trim(),
@@ -157,6 +190,7 @@
       });
       await loadCases();
       toast('اطلاعات موکل ذخیره شد.');
+      warnConflicts(saved.conflicts);
     } catch (e) { toast(e.message); }
   }
 
@@ -172,6 +206,7 @@
         case_number: $('new-case-number').value.trim(),
       }),
     });
+    warnConflicts(c.conflicts);
     ['new-case-title', 'new-case-client', 'new-case-phone', 'new-case-nid',
      'new-case-number'].forEach((i) => { $(i).value = ''; });
     await selectCase(c.id);
@@ -212,6 +247,8 @@
         try {
           const headers = {};
           if (session.token) headers['X-Session-Token'] = session.token;
+          const ut = localStorage.getItem('sy_user_token');
+          if (ut) headers['X-User-Token'] = ut;
           const res = await fetch(`${session.baseUrl}/api/documents/${d.id}/file`,
             { headers });
           if (!res.ok) throw new Error('باز نشد');
@@ -503,6 +540,7 @@
   }
 
   async function showPrevention() {
+    await loadTeam();
     const root = $('prevention-root');
     if (!currentCaseId) {
       root.innerHTML = '<p class="muted">ابتدا یک پرونده انتخاب کنید.</p>';
@@ -519,6 +557,9 @@
     deadline_added: 'ساخت مهلت دستی', deadline_edited: 'ویرایش مهلت',
     deadline_deleted: 'حذف مهلت', task_done: 'انجام وظیفه',
     receivable_paid: 'ثبت پرداخت', license_activated: 'فعال‌سازی برنامه',
+    case_created: 'ساخت پرونده', case_updated: 'ویرایش مشخصات موکل',
+    user_created: 'ساخت کاربر', user_updated: 'ویرایش کاربر',
+    user_login: 'ورود کاربر', user_password: 'تغییر رمز',
   };
 
   async function loadAudit() {
@@ -527,7 +568,7 @@
     try {
       const items = await api(`/api/cases/${currentCaseId}/audit`);
       el.innerHTML = items.length ? items.map((i) =>
-        `<div>• ${esc(AUDIT_FA[i.event] || i.event)} — ${esc(i.detail || '')} <span class="muted">(${i.created_at.replace('T', ' ')})</span></div>`).join('')
+        `<div>• ${esc(AUDIT_FA[i.event] || i.event)} — ${esc(i.detail || '')}${i.actor ? ` — توسط ${esc(i.actor)}` : ''} <span class="muted">(${i.created_at.replace('T', ' ')})</span></div>`).join('')
         : '<span class="muted">هنوز رویدادی ثبت نشده است.</span>';
     } catch (e) { /* audit is best-effort */ }
   }
@@ -591,7 +632,7 @@
   function switchView(view) {
     currentView = view;
     document.body.dataset.view = view;
-    ['home', 'cases', 'chat', 'freechat', 'prevention'].forEach((v) => {
+    ['home', 'cases', 'chat', 'freechat', 'prevention', 'finance'].forEach((v) => {
       const el = $(`view-${v}`);
       if (el) el.classList.toggle('hidden', v !== view);
       const nav = $(`nav-${v}`);
@@ -836,6 +877,8 @@
     }
     await initSession();
     await refreshHealth();
+    loadMe();
+    loadTeam();
     await loadCases();
     addMessage('bot', 'سلام! من دستیار آفلاین اسناد دفتر شما هستم. یک پرونده بسازید یا «ایجاد پرونده نمونه» را بزنید، اسناد را بارگذاری کنید و پرسش خود را بپرسید. پاسخ‌ها فقط از اسناد خودتان و همراه با نام فایل و شماره صفحه داده می‌شوند.');
     setInterval(refreshHealth, 30000);

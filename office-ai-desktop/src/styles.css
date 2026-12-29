@@ -391,3 +391,23 @@ table.pv th { color: var(--blue-dark); font-weight: 700; }
   .nav-btn { padding: 12px 14px; font-size: 15.5px; }
   #sidenav { width: 200px; min-width: 200px; }
 }
+
+/* phase 3: finance + users */
+.c-emerald .hc-icon { background: #d1fae5; } .c-emerald:hover { border-color: #059669; }
+.user-chip {
+  margin: 10px 12px 0; padding: 8px 10px; border-radius: 10px;
+  background: rgba(255,255,255,.08); display: flex; align-items: center;
+  justify-content: space-between; gap: 8px; font-size: 13px;
+}
+.user-chip button { font-size: 12px; padding: 4px 8px; }
+.users-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 0; border-bottom: 1px solid var(--border, #e5e7eb);
+}
+.users-row .u-name { font-weight: 600; }
+.users-row .u-off { opacity: .55; }
+.fin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.fin-card { background: var(--card, #fff); border: 1px solid var(--border, #e5e7eb); border-radius: 14px; padding: 14px; }
+.fin-card b { display: block; font-size: 20px; margin-top: 6px; }
+.fin-card.danger b { color: #dc2626; }
+.fin-card.good b { color: #059669; }
