@@ -37,6 +37,12 @@ Write-Host "Ollama is running." -ForegroundColor Green
 Write-Host "==> Downloading model $Model (one-time)" -ForegroundColor Cyan
 ollama pull $Model
 
+# Optional semantic-search model (~1.2 GB, one-time). The app detects it
+# automatically and blends meaning-based search with keyword search.
+# Failure here is fine - keyword search keeps working on its own.
+Write-Host "==> Downloading semantic-search model bge-m3 (one-time, optional)" -ForegroundColor Cyan
+try { ollama pull bge-m3 } catch { Write-Host "bge-m3 skipped - keyword search will be used." -ForegroundColor Yellow }
+
 Write-Host "==> Installing OCR engine (Tesseract + Persian)" -ForegroundColor Cyan
 $tesseract = Get-Command tesseract -ErrorAction SilentlyContinue
 if (-not $tesseract) {

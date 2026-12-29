@@ -37,10 +37,11 @@ from pydantic import BaseModel
 
 import ai_tools
 import crypto_vault
+import legal
 import license as license_mod
 import prevention
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 
 # Ollama lives on THIS machine (loopback). Never route it through a
@@ -87,6 +88,88 @@ def effective_model() -> str:
     name = _pick_model(names) if ok else OLLAMA_MODEL
     _model_cache.update(ts=now, name=name)
     return name
+
+
+# ------------------------------------------------- semantic (embedding)
+# Optional layer ON TOP of TF-IDF: when an embedding model is installed
+# in Ollama (e.g. bge-m3), chunk vectors are stored locally and blended
+# into retrieval. Nothing breaks without it — TF-IDF keeps answering.
+_embed_cache = {"ts": 0.0, "name": None}
+
+
+def _embed_model() -> str | None:
+    env = os.environ.get("OLLAMA_EMBED_MODEL")
+    if env:
+        return env
+    now = time.time()
+    if now - _embed_cache["ts"] < 20:
+        return _embed_cache["name"]
+    ok, names = _ollama_tags()
+    picked = None
+    if ok:
+        for name in names:  # best multilingual choice first
+            if name.split(":")[0].lower().startswith("bge-m3"):
+                picked = name
+                break
+        if not picked:
+            for name in names:
+                low = name.lower()
+                if any(m in low for m in
+                       ("embed", "bge", "mxbai", "arctic", "minilm")):
+                    picked = name
+                    break
+    _embed_cache.update(ts=now, name=picked)
+    return picked
+
+
+def _embed(texts: list[str], model: str) -> list[list[float]] | None:
+    try:
+        payload = json.dumps({"model": model, "input": texts}).encode()
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/embed", data=payload,
+                                     headers={"Content-Type":
+                                              "application/json"})
+        with _ollama_open(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        vecs = data.get("embeddings") or []
+        if len(vecs) != len(texts) or not vecs:
+            return None
+        return [[float(x) for x in v] for v in vecs]
+    except Exception:
+        return None
+
+
+def _index_vectors(c: sqlite3.Connection,
+                   pairs: list[tuple[int, str]]) -> int:
+    """Best-effort embedding of freshly ingested chunks. Never raises:
+    search simply keeps using TF-IDF for chunks without a vector."""
+    if not pairs:
+        return 0
+    model = _embed_model()
+    if not model:
+        return 0
+    done = 0
+    for i in range(0, min(len(pairs), 256), 32):
+        batch = pairs[i:i + 32]
+        vecs = _embed([text for _id, text in batch], model)
+        if not vecs:
+            break
+        for (chunk_id, _text), vec in zip(batch, vecs):
+            c.execute(
+                "INSERT OR REPLACE INTO chunk_vectors(chunk_id,model,dim,"
+                "vec) VALUES(?,?,?,?)",
+                (chunk_id, model, len(vec),
+                 json.dumps([round(x, 6) for x in vec])))
+            done += 1
+    return done
+
+
+def embed_status(c: sqlite3.Connection) -> dict:
+    try:
+        count = c.execute("SELECT COUNT(*) FROM chunk_vectors").fetchone()[0]
+    except Exception:
+        count = 0
+    model = _embed_model()
+    return {"available": bool(model), "model": model or "", "vectors": count}
 
 
 def _find_ollama_exe() -> str | None:
@@ -242,6 +325,8 @@ CREATE TABLE IF NOT EXISTS audit_events(id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE IF NOT EXISTS chat_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER, role TEXT, text TEXT, mode TEXT, sources TEXT,
   created_at TEXT);
+CREATE TABLE IF NOT EXISTS chunk_vectors(chunk_id INTEGER PRIMARY KEY,
+  model TEXT, dim INTEGER, vec TEXT);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT UNIQUE NOT NULL, display_name TEXT DEFAULT '',
   pass_hash TEXT NOT NULL, role TEXT DEFAULT 'lawyer',
@@ -250,7 +335,9 @@ CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,
 
 
 def conn() -> sqlite3.Connection:
-    c = sqlite3.connect(DB_PATH)
+    # generous busy timeout: the startup backup thread may briefly hold
+    # the file right when the user starts clicking
+    c = sqlite3.connect(DB_PATH, timeout=30)
     c.row_factory = sqlite3.Row
     return c
 
@@ -376,15 +463,21 @@ def ingest_document(c: sqlite3.Connection, case_id: int, filename: str,
         (case_id, filename, sha, 0, no_text,
          datetime.now().isoformat(timespec="seconds")))
     doc_id, order, total = cur.lastrowid, 0, 0
+    pairs: list[tuple[int, str]] = []
     for page, text in sections:
         for piece in chunk_text(text):
             order += 1
             total += 1
-            c.execute("INSERT INTO chunks(document_id,page,ord,text) "
-                      "VALUES(?,?,?,?)",
-                      (doc_id, page, order,
-                       crypto_vault.encrypt_text(DATA_DIR, piece)))
+            ch = c.execute("INSERT INTO chunks(document_id,page,ord,text) "
+                           "VALUES(?,?,?,?)",
+                           (doc_id, page, order,
+                            crypto_vault.encrypt_text(DATA_DIR, piece)))
+            pairs.append((ch.lastrowid, piece))
     c.execute("UPDATE documents SET chunk_count=? WHERE id=?", (total, doc_id))
+    try:
+        _index_vectors(c, pairs)
+    except Exception:
+        pass  # semantic index is optional; ingestion must never fail
     touch_case(c, case_id)
     return {"id": doc_id, "filename": filename, "chunk_count": total,
             "pages_without_text": no_text,
@@ -424,12 +517,51 @@ class Retriever:
         qvec = vec(tokenize(query))
         qnorm = math.sqrt(sum(v * v for v in qvec.values())) or 1.0
         q_numbers = set(re.findall(r"\d+", prevention.digits_to_latin(query)))
-        results = []
+
+        # semantic layer: stored chunk vectors, only when the office has
+        # indexed any (embedding model present at ingest/backfill time)
+        sem_vec, sem_by_chunk = None, {}
+        try:
+            ids = [r["id"] for r in rows]
+            if ids:
+                ph = ",".join("?" * len(ids))
+                for cid_, model_, vec_ in c.execute(
+                        f"SELECT chunk_id, model, vec FROM chunk_vectors "
+                        f"WHERE chunk_id IN ({ph})", ids):
+                    sem_by_chunk[cid_] = (model_, json.loads(vec_))
+            if sem_by_chunk:
+                model = _embed_model()
+                if model:
+                    out = _embed([query], model)
+                    if out:
+                        sem_vec = out[0]
+        except Exception:
+            sem_vec, sem_by_chunk = None, {}
+        sem_norm = math.sqrt(sum(x * x for x in sem_vec)) if sem_vec else 0.0
+
+        raw_scores = []
         for row, toks in zip(rows, docs_tokens):
             dvec = vec(toks)
             dnorm = math.sqrt(sum(v * v for v in dvec.values())) or 1.0
-            score = sum(qvec.get(t, 0.0) * v for t, v in dvec.items()) \
-                / (qnorm * dnorm)
+            raw_scores.append(sum(qvec.get(t, 0.0) * v
+                                  for t, v in dvec.items()) / (qnorm * dnorm))
+        tf_max = max(raw_scores) if raw_scores else 0.0
+
+        results = []
+        for (row, toks), tf_score in zip(zip(rows, docs_tokens), raw_scores):
+            score = tf_score
+            if sem_vec is not None:
+                got = sem_by_chunk.get(row["id"])
+                cos = 0.0
+                if got and got[0] == model and len(got[1]) == len(sem_vec):
+                    v = got[1]
+                    vn = math.sqrt(sum(x * x for x in v)) or 1.0
+                    cos = sum(a * b for a, b in zip(sem_vec, v)) \
+                        / ((sem_norm or 1.0) * vn)
+                tf_norm = (tf_score / tf_max) if tf_max else 0.0
+                score = 0.45 * tf_norm + 0.55 * max(cos, 0.0)
+                if tf_score <= 0 and score < 0.30:
+                    score = 0.0  # weak semantic-only guesses stay out
             if q_numbers:  # numeric boost for amounts/dates questions
                 text_latin = prevention.digits_to_latin(row["text"])
                 hits = sum(1 for num in q_numbers if num in text_latin)
@@ -441,7 +573,8 @@ class Retriever:
                         any(w in query for w in ("مهلت", "کی", "تاریخ", "موعد")):
                     score *= 1.2
             if score > 0:
-                results.append({**row, "score": round(score, 4)})
+                results.append({**row, "score": round(score, 4),
+                                "semantic": sem_vec is not None})
         results.sort(key=lambda r: -r["score"])
         return results[:top_k]
 
@@ -1043,8 +1176,15 @@ def _lan_ips() -> list[str]:
 @app.get("/api/health")
 def health():
     host = os.environ.get("HOST", "127.0.0.1")
+    embed = {"available": False, "model": "", "vectors": 0}
+    try:
+        with conn() as c:
+            embed = embed_status(c)
+    except Exception:
+        pass
     return {"status": "ok", "version": APP_VERSION,
-            "ollama": ollama_status(), "data_dir": str(DATA_DIR),
+            "ollama": ollama_status(), "embed": embed,
+            "data_dir": str(DATA_DIR),
             "lan_mode": host not in ("127.0.0.1", "localhost"),
             "lan_ips": _lan_ips()}
 
@@ -1349,6 +1489,8 @@ def delete_case(case_id: int):
         doc_ids = [r[0] for r in c.execute(
             "SELECT id FROM documents WHERE case_id=?", (case_id,))]
         for did in doc_ids:
+            c.execute("DELETE FROM chunk_vectors WHERE chunk_id IN "
+                      "(SELECT id FROM chunks WHERE document_id=?)", (did,))
             c.execute("DELETE FROM chunks WHERE document_id=?", (did,))
         for tbl in ("documents", "deadlines", "tasks", "receivables"):
             c.execute(f"DELETE FROM {tbl} WHERE case_id=?", (case_id,))
@@ -1376,7 +1518,10 @@ async def upload_document(case_id: int, file: UploadFile = File(...)):
             raise HTTPException(
                 415, "فرمت پشتیبانی نمی‌شود (PDF, DOCX, XLSX, TXT)")
         extraction = prevention.extract_candidates(c, case_id)
-    _audit(case_id, "document_added", f"سند «{file.filename}» بارگذاری شد", db=c)
+        # NOTE: this audit must stay INSIDE the transaction — writing on
+        # the connection after the block leaves a dangling transaction
+        # that write-locks the whole database.
+        _audit(case_id, "document_added", f"سند «{file.filename}» بارگذاری شد", db=c)
     return {**doc, "extraction": extraction}
 
 
@@ -1474,6 +1619,8 @@ def remove_deadline(deadline_id: int):
 @app.delete("/api/documents/{doc_id}")
 def delete_document(doc_id: int):
     with conn() as c:
+        c.execute("DELETE FROM chunk_vectors WHERE chunk_id IN "
+                  "(SELECT id FROM chunks WHERE document_id=?)", (doc_id,))
         c.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
         c.execute("DELETE FROM documents WHERE id=?", (doc_id,))
     return {"deleted": True}
@@ -1920,6 +2067,7 @@ _ROLE_RULES = [
     ("POST", re.compile(r"^/api/auth/set$"), {"admin"}),
     ("POST", re.compile(r"^/api/cases/import$"), {"admin", "lawyer"}),
     ("GET", re.compile(r"^/api/finance"), {"admin", "lawyer"}),
+    ("POST", re.compile(r"^/api/system/embed-index$"), {"admin"}),
 ]
 
 
@@ -2157,6 +2305,103 @@ def users_me_password(body: MyPasswordIn, request: Request):
                   (_pw_store(body.new), user["id"]))
     _audit(None, "user_password", "رمز خود را عوض کرد")
     return {"changed": True}
+
+
+# ------------------------------------------------------ legal (phase 4)
+@app.get("/api/legal/deadlines")
+def legal_deadlines():
+    return {"items": legal.legal_options(), "warning": legal.LEGAL_WARNING}
+
+
+class LegalDeadlineIn(BaseModel):
+    kind: str
+    notified_date: str  # Gregorian YYYY-MM-DD (from the date picker)
+
+
+@app.post("/api/cases/{case_id}/legal-deadline")
+def legal_deadline(case_id: int, body: LegalDeadlineIn):
+    entry = legal.get_entry(body.kind)
+    if not entry:
+        raise HTTPException(400, "نوع مهلت را از فهرست انتخاب کنید.")
+    try:
+        notified = datetime.strptime(body.notified_date, "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        raise HTTPException(400, "تاریخ ابلاغ را درست وارد کنید.")
+    due = legal.compute_due(entry, notified)
+    jalali = prevention.digits_to_fa(prevention.gregorian_to_jalali(due))
+    with _lock, conn() as c:
+        if not c.execute("SELECT 1 FROM cases WHERE id=?",
+                         (case_id,)).fetchone():
+            raise HTTPException(404, "پرونده یافت نشد")
+        c.execute(
+            "INSERT INTO deadlines(case_id,title,due_date,due_jalali,status,"
+            "assignee,source_document_id,created_at) "
+            "VALUES(?,?,?,?,'candidate',NULL,NULL,?)",
+            (case_id, f"{entry['title']} (مهلت قانونی پیشنهادی)",
+             due.isoformat(), jalali,
+             datetime.now().isoformat(timespec="seconds")))
+        touch_case(c, case_id)
+        _audit(case_id, "legal_deadline",
+               f"محاسبه مهلت قانونی «{entry['title']}» از روی ابلاغ", db=c)
+        dashboard = prevention.build_dashboard(c, case_id)
+    span_fa = next(o["span_fa"] for o in legal.legal_options()
+                   if o["key"] == body.kind)
+    return {"due_date": due.isoformat(), "due_jalali": jalali,
+            "span_fa": span_fa, "basis": entry["basis"], "note": entry["note"],
+            "warning": legal.LEGAL_WARNING, "dashboard": dashboard}
+
+
+@app.get("/api/cases/{case_id}/documents/analysis")
+def documents_analysis(case_id: int):
+    """Per-document type guess + extracted hints + lawyer review list."""
+    with conn() as c:
+        if not c.execute("SELECT 1 FROM cases WHERE id=?",
+                         (case_id,)).fetchone():
+            raise HTTPException(404, "پرونده یافت نشد")
+        docs = [dict(r) for r in c.execute(
+            "SELECT * FROM documents WHERE case_id=? ORDER BY id",
+            (case_id,))]
+        items = []
+        for d in docs:
+            text = "\n".join(
+                crypto_vault.decrypt_text(DATA_DIR, r[0]) for r in c.execute(
+                    "SELECT text FROM chunks WHERE document_id=? "
+                    "ORDER BY ord", (d["id"],)))
+            key, label = legal.classify_document(d["filename"], text)
+            items.append({
+                "id": d["id"], "filename": d["filename"],
+                "doc_type": key, "doc_type_fa": label,
+                "fields": legal.extract_fields(key, text),
+                "review": legal.review_checklist(key, text),
+                "has_text": bool(text.strip())})
+    return {"items": items, "warning": legal.ANALYSIS_WARNING}
+
+
+@app.post("/api/system/embed-index")
+def embed_index():
+    """Backfill semantic vectors for chunks indexed before an embedding
+    model existed. Manager-only (middleware); never fails the caller."""
+    model = _embed_model()
+    with conn() as c:
+        total = c.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        done_before = c.execute(
+            "SELECT COUNT(*) FROM chunk_vectors").fetchone()[0]
+    if not model:
+        return {"ok": False, "model": "", "indexed": 0, "pending": total,
+                "message": "مدل مخصوص جست‌وجوی معنایی روی این رایانه نصب "
+                           "نیست؛ جست‌وجو فعلاً با روش کلیدواژه‌ای انجام "
+                           "می‌شود."}
+    with _lock, conn() as c:
+        rows = c.execute(
+            "SELECT ch.id, ch.text FROM chunks ch LEFT JOIN chunk_vectors "
+            "v ON v.chunk_id = ch.id WHERE v.chunk_id IS NULL").fetchall()
+        pairs = [(r[0], crypto_vault.decrypt_text(DATA_DIR, r[1]))
+                 for r in rows]
+        indexed = _index_vectors(c, pairs)
+    return {"ok": True, "model": model, "indexed": indexed,
+            "pending": len(pairs) - indexed,
+            "message": f"جست‌وجوی معنایی برای {indexed} بخش از اسناد "
+                       f"ساخته شد (مدل {model})."}
 
 
 # ----------------------------------------------------------------- finance

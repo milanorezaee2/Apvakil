@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>سندیار — دستیار هوشمند اسناد</title>
-<link rel="stylesheet" href="/static/styles.css?v=15">
+<link rel="stylesheet" href="/static/styles.css?v=16">
 </head>
 <body data-view="home">
   <!-- Frameless title bar -->
@@ -173,6 +173,7 @@
             </div>
             <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.txt" multiple hidden>
             <ul id="documents-list" class="list"></ul>
+            <div id="doc-analysis" class="pv-card hidden"></div>
             <button id="btn-import-folder" class="ghost-btn block">📥 وارد کردن پوشه کامل (هر زیرپوشه = یک پرونده)</button>
             <input type="file" id="folder-input" webkitdirectory hidden>
             <button id="btn-export-case" class="ghost-btn block">📤 ساختن بسته پرونده (برای بردن به کامپیوتر دیگر)</button>
@@ -348,6 +349,12 @@
           <p class="muted">⚠️ اگر این سیستم سرور دفتر است، حتماً از کارت «رمز ورود برنامه» یک رمز بگذارید.</p>
         </div>
         <div class="pv-card">
+          <h3>🧠 جست‌وجوی معنایی اسناد <span class="muted">(مدیر)</span></h3>
+          <p class="muted">اگر روی این رایانه یک مدل مخصوص جست‌وجوی معنایی (مثل bge-m3) نصب باشد، برنامه معنای پرسش را هم می‌فهمد، نه فقط کلمه‌ها را. همه‌چیز روی همین رایانه می‌ماند.</p>
+          <button data-tool="embed-index">ساخت / به‌روزرسانی جست‌وجوی معنایی</button>
+          <p id="embed-state" class="muted"></p>
+        </div>
+        <div class="pv-card">
           <h3>🛰️ سرور فروشنده (فعال‌سازی اینترنتی و خبر نسخه جدید)</h3>
           <p class="muted">اگر فروشنده سرور داشته باشد، برنامه برای فعال‌سازی و فهمیدن نسخه تازه فقط به همان وصل می‌شود. هیچ پرونده یا سندی ارسال نمی‌شود. خالی بماند = فعال‌سازی با کد دستی.</p>
           <label>آدرس سرور</label>
@@ -414,8 +421,8 @@
   </div>
 
   <div id="toast" class="hidden"></div>
-  <script src="/static/prevention.js?v=15"></script>
-  <script src="/static/renderer.js?v=15"></script>
-  <script src="/static/tools.js?v=15"></script>
+  <script src="/static/prevention.js?v=16"></script>
+  <script src="/static/renderer.js?v=16"></script>
+  <script src="/static/tools.js?v=16"></script>
 </body>
 </html>

@@ -84,6 +84,9 @@
       <p class="muted">امروز: ${dash.today.jalali} (${dash.today.gregorian}) — مهلت‌های «نامزد» تا تأیید شما هیچ اثری ندارند.</p>
       <div class="pv-card"><h3>🔔 هشدارها</h3>${alertsHtml}
         <button data-act="re-extract">استخراج دوباره از اسناد</button></div>
+      <div class="pv-card"><h3>⚖️ مهلت قانونی از تاریخ ابلاغ</h3>
+        <p class="muted">نوع مهلت و تاریخ ابلاغ را بزنید؛ برنامه فقط تاریخ سررسید را حساب می‌کند و به‌صورت «نامزد» ثبت می‌کند تا خودتان تأیید کنید. قانون‌ها ممکن است عوض شده باشند — پیش از اقدام حتماً با متن فعلی قانون بررسی کنید.</p>
+        <div class="tool-row"><select id="lg-kind">${(window._legalKinds || []).map((k) => `<option value="${k.key}">${esc(k.title)} — ${esc(k.span_fa)}</option>`).join('')}</select><input id="lg-date" type="date"><button class="confirm" data-act="legal-add">＋ محاسبه و ثبت مهلت</button></div></div>
       <div class="pv-card"><h3>مهلت‌ها</h3><table class="pv"><tr><th>عنوان</th><th>سررسید (شمسی)</th><th>وضعیت</th><th>سند منبع</th><th>اقدام</th></tr>${deadlineRows}</table>
         <div class="tool-row"><input id="dl-title" placeholder="مهلت جدید (دستی)"><input id="dl-date" type="date">${namedAssigneeField('dl-asg')}<button class="confirm" data-act="deadline-add">＋ افزودن مهلت</button></div></div>
       <div class="pv-card"><h3>وظایف</h3><table class="pv"><tr><th>عنوان</th><th>مسئول</th><th>سررسید</th><th>وضعیت</th><th>اقدام</th></tr>${taskRows}</table>

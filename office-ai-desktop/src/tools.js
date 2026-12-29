@@ -208,6 +208,12 @@
         window.open(`/api/cases/${cid}/reports/excel`, '_blank');
       } else if (act === 'print') {
         window.open(`/api/cases/${cid}/reports/print`, '_blank');
+      } else if (act === 'embed-index') {
+        const state = $('embed-state');
+        if (state) state.textContent = 'در حال ساخت… کمی صبر کنید.';
+        const r = await api('/api/system/embed-index', { method: 'POST' });
+        if (state) state.textContent = r.message;
+        toast(r.ok ? 'جست‌وجوی معنایی آماده شد ✅' : r.message);
       } else if (act === 'server-save') {
         await api('/api/settings/server', { method: 'POST',
           body: JSON.stringify({ server_url: $('srv-url').value,
@@ -377,6 +383,18 @@
     } catch (e) { /* card simply stays empty for non-managers */ }
   }
 
+  async function loadEmbedState() {
+    const state = $('embed-state');
+    if (!state) return;
+    try {
+      const h = await api('/api/health');
+      const e = h.embed || {};
+      state.textContent = e.available
+        ? `مدل معنایی فعال است: ${e.model} — ${faNum(e.vectors)} بخش از اسناد معنایی شده‌اند.`
+        : 'مدل معنایی روی این رایانه نصب نیست؛ جست‌وجو با روش کلیدواژه‌ای انجام می‌شود.';
+    } catch (err) { /* best effort */ }
+  }
+
   // ------------------------------------------------------------- finance
   const fmtMoney = (n) => Number(n || 0).toLocaleString('fa-IR');
 
@@ -418,7 +436,7 @@
     });
     if (view === 'calendar') renderCalendar();
     if (view === 'tools') { fillDocSelectors(); }
-    if (view === 'settings') { listBackups(); loadOnline(); loadLan(); loadServerCfg(); loadUsers(); }
+    if (view === 'settings') { listBackups(); loadOnline(); loadLan(); loadServerCfg(); loadUsers(); loadEmbedState(); }
     if (view === 'finance') renderFinance();
   }
 

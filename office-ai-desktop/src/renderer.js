@@ -257,6 +257,11 @@
         } catch (e) { toast(e.message); }
       };
       li.appendChild(view);
+      const ana = document.createElement('button');
+      ana.textContent = '🔍 تحلیل';
+      ana.title = 'نوع سند، اطلاعات و چک‌لیست بازبینی';
+      ana.onclick = (ev) => { ev.stopPropagation(); showDocAnalysis(d.id); };
+      li.appendChild(ana);
       const del = document.createElement('button');
       del.className = 'del'; del.textContent = '🗑';
       del.onclick = async (ev) => {
@@ -539,8 +544,45 @@
     } catch (e) { /* badge is best-effort */ }
   }
 
+  async function showDocAnalysis(docId) {
+    const box = $('doc-analysis');
+    if (!box || !currentCaseId) return;
+    box.classList.remove('hidden');
+    box.innerHTML = '<span class="muted">در حال تحلیل سند…</span>';
+    try {
+      const r = await api(`/api/cases/${currentCaseId}/documents/analysis`);
+      const item = (r.items || []).find((x) => x.id === docId);
+      if (!item) {
+        box.innerHTML = '<span class="muted">تحلیل این سند پیدا نشد.</span>';
+        return;
+      }
+      const fields = item.fields.length
+        ? item.fields.map((f) =>
+            `<div>• <b>${esc(f.label)}:</b> ${esc(f.value)}</div>`).join('')
+        : '<span class="muted">اطلاعات مشخصی پیدا نشد.</span>';
+      const review = item.review.map((x) =>
+        `<div>${x.found ? '<span class="check-ok">✔</span>'
+                         : '<span class="check-missing">✘</span>'} ${esc(x.label)}`
+        + (x.hint ? `<br><small class="muted">${esc(x.hint)}</small>` : '')
+        + '</div>').join('');
+      box.innerHTML = '<h3>🔍 تحلیل خودکار سند</h3>'
+        + `<div>نوع سند (حدس خودکار): <b>${esc(item.doc_type_fa)}</b>`
+        + ` — فایل: ${esc(item.filename)}</div>`
+        + `<h4>اطلاعات دیده‌شده در متن</h4>${fields}`
+        + `<h4>چک‌لیست بازبینی (برای وکیل)</h4>${review}`
+        + `<p class="muted">⚠️ ${esc(r.warning)}</p>`;
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch (e) {
+      box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+    }
+  }
+
   async function showPrevention() {
     await loadTeam();
+    try {
+      const lk = await api('/api/legal/deadlines');
+      window._legalKinds = lk.items || [];
+    } catch (e) { /* card simply stays empty */ }
     const root = $('prevention-root');
     if (!currentCaseId) {
       root.innerHTML = '<p class="muted">ابتدا یک پرونده انتخاب کنید.</p>';
@@ -560,6 +602,7 @@
     case_created: 'ساخت پرونده', case_updated: 'ویرایش مشخصات موکل',
     user_created: 'ساخت کاربر', user_updated: 'ویرایش کاربر',
     user_login: 'ورود کاربر', user_password: 'تغییر رمز',
+    legal_deadline: 'محاسبه مهلت قانونی', case_imported: 'وارد کردن پرونده',
   };
 
   async function loadAudit() {
@@ -583,6 +626,23 @@
                                due_date: $('tk-date').value || null }) });
       window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
       return loadAudit();
+    }
+    if (act === 'legal-add') {
+      const kindEl = $('lg-kind');
+      const dateEl = $('lg-date');
+      if (!kindEl || !kindEl.value || !dateEl || !dateEl.value) {
+        return toast('نوع مهلت و تاریخ ابلاغ را انتخاب کنید.');
+      }
+      try {
+        const r = await api(`/api/cases/${currentCaseId}/legal-deadline`, {
+          method: 'POST',
+          body: JSON.stringify({ kind: kindEl.value,
+                                 notified_date: dateEl.value }) });
+        window.PreventionView.render($('prevention-root'), r.dashboard, { onAction });
+        refreshPreventionBadge();
+        toast(`سررسید: ${r.due_jalali} (${r.basis}) — به‌صورت نامزد ثبت شد؛ لطفاً بررسی و تأیید کنید.`);
+        return loadAudit();
+      } catch (e) { return toast(e.message); }
     }
     if (act === 'deadline-add') {
       const title = $('dl-title').value.trim();
