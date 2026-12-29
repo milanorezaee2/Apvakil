@@ -3,6 +3,8 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const fa = window.PreventionView.faNum;
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
+      (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   let session = { baseUrl: '', token: '' };
   let currentCaseId = null;
   let casesById = new Map();
@@ -85,7 +87,7 @@
       const stCls = c.status === 'closed' ? 'st-closed' : c.status === 'archived' ? 'st-archived' : 'st-active';
       const extra = [c.case_number ? `ش.پ ${c.case_number}` : '', c.client_phone || '', dateStr]
         .filter(Boolean).join(' — ');
-      li.innerHTML = `<span>${c.title} <span class="chip ${stCls}">${st}</span><br><span class="doc-meta">${c.client || ''} — ${fa(c.doc_count)} سند${extra ? ` — ${extra}` : ''}</span></span>`;
+      li.innerHTML = `<span>${esc(c.title)} <span class="chip ${stCls}">${st}</span><br><span class="doc-meta">${esc(c.client || '')} — ${fa(c.doc_count)} سند${extra ? ` — ${extra}` : ''}</span></span>`;
       const del = document.createElement('button');
       del.className = 'del'; del.textContent = '🗑';
       del.title = 'حذف پرونده';
@@ -200,7 +202,7 @@
     $('chat-context-bar').textContent = `گفت‌وگو محدود به اسناد همین پرونده است (${fa(docs.length)} سند).`;
     for (const d of docs) {
       const li = document.createElement('li');
-      li.innerHTML = `<span>${d.filename}<br><span class="doc-meta">${fa(d.chunk_count)} بخش — صفحات: ${fa(d.pages_without_text)} بدون متن</span>
+      li.innerHTML = `<span>${esc(d.filename)}<br><span class="doc-meta">${fa(d.chunk_count)} بخش — صفحات: ${fa(d.pages_without_text)} بدون متن</span>
         ${d.pages_without_text > 0 ? '<br><span class="ocr-flag">⚠️ صفحه اسکن‌شده: نیازمند OCR است (متن قابل استخراج نیست)</span>' : ''}</span>`;
       const view = document.createElement('button');
       view.textContent = '👁 مشاهده';
@@ -525,7 +527,7 @@
     try {
       const items = await api(`/api/cases/${currentCaseId}/audit`);
       el.innerHTML = items.length ? items.map((i) =>
-        `<div>• ${AUDIT_FA[i.event] || i.event} — ${i.detail || ''} <span class="muted">(${i.created_at.replace('T', ' ')})</span></div>`).join('')
+        `<div>• ${esc(AUDIT_FA[i.event] || i.event)} — ${esc(i.detail || '')} <span class="muted">(${i.created_at.replace('T', ' ')})</span></div>`).join('')
         : '<span class="muted">هنوز رویدادی ثبت نشده است.</span>';
     } catch (e) { /* audit is best-effort */ }
   }

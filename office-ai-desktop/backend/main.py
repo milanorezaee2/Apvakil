@@ -437,6 +437,15 @@ class Retriever:
 retriever = Retriever()
 
 # ------------------------------------------------------- online (opt-in)
+def _enc(v) -> str:
+    """Encrypt a PII field at rest (phone, national id, chat text)."""
+    return crypto_vault.encrypt_text(DATA_DIR, str(v or ""))
+
+
+def _dec(v) -> str:
+    return crypto_vault.decrypt_text(DATA_DIR, str(v or ""))
+
+
 def _setting(c: sqlite3.Connection, key: str, default: str = "") -> str:
     row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     return row[0] if row else default
@@ -447,8 +456,8 @@ def online_config(c: sqlite3.Connection) -> dict:
         "enabled": _setting(c, "online_enabled", "0") == "1",
         "base_url": _setting(c, "online_base_url", "https://api.openai.com/v1"),
         "model": _setting(c, "online_model", "gpt-4o-mini"),
-        "has_key": bool(_setting(c, "online_api_key")),
-        "_key": _setting(c, "online_api_key"),
+        "has_key": bool(_dec(_setting(c, "online_api_key"))),
+        "_key": _dec(_setting(c, "online_api_key")),
     }
 
 
@@ -728,7 +737,7 @@ def online_settings_set(body: OnlineIn):
                   "online_base_url": body.base_url,
                   "online_model": body.model}
         if body.api_key:
-            values["online_api_key"] = body.api_key
+            values["online_api_key"] = _enc(body.api_key)
         for k, v in values.items():
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) "
                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1068,7 +1077,13 @@ def list_cases():
             "SELECT cs.*, (SELECT COUNT(*) FROM documents d "
             "WHERE d.case_id=cs.id) AS doc_count FROM cases cs "
             "ORDER BY cs.updated_at DESC").fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["client_phone"] = _dec(d.get("client_phone"))
+            d["client_national_id"] = _dec(d.get("client_national_id"))
+            out.append(d)
+        return out
 
 
 @app.post("/api/cases")
@@ -1078,8 +1093,8 @@ def create_case(body: CaseIn):
         cur = c.execute(
             "INSERT INTO cases(title,client,client_phone,client_national_id,"
             "case_number,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-            (body.title, body.client, body.client_phone,
-             body.client_national_id, body.case_number, now, now))
+            (body.title, body.client, _enc(body.client_phone),
+             _enc(body.client_national_id), body.case_number, now, now))
         return {"id": cur.lastrowid, "title": body.title, "client": body.client}
 
 
@@ -1097,9 +1112,10 @@ def build_case_package(case_id: int) -> bytes:
             (case_id,))]
         payload = {
             "app": "SanadYar", "kind": "case-package", "version": 1,
-            "case": {k: case[k] for k in (
-                "title", "client", "client_phone", "client_national_id",
-                "case_number", "status", "notes")},
+            "case": {**{k: case[k] for k in (
+                "title", "client", "case_number", "status", "notes")},
+                     "client_phone": _dec(case["client_phone"]),
+                     "client_national_id": _dec(case["client_national_id"])},
             "documents": [{"id": d["id"], "filename": d["filename"],
                            "zip": f"files/{i}"}
                           for i, d in enumerate(docs)],
@@ -1112,7 +1128,8 @@ def build_case_package(case_id: int) -> bytes:
             "receivables": [dict(r) for r in c.execute(
                 "SELECT * FROM receivables WHERE case_id=? ORDER BY id",
                 (case_id,))],
-            "chat": [dict(r) for r in c.execute(
+            "chat": [{**dict(r), "text": _dec(dict(r)["text"])}
+                     for r in c.execute(
                 "SELECT role,text,mode,sources FROM chat_messages "
                 "WHERE case_id=? ORDER BY id", (case_id,))],
         }
@@ -1181,7 +1198,7 @@ def import_case_package(data: bytes) -> dict:
             "case_number,status,notes,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?,?,?,?)",
             (ci.get("title") or "پرونده واردشده", ci.get("client") or "",
-             ci.get("client_phone") or "", ci.get("client_national_id") or "",
+             _enc(ci.get("client_phone")), _enc(ci.get("client_national_id")),
              ci.get("case_number") or "", ci.get("status") or "active",
              ci.get("notes") or "", now, now))
         case_id = cur.lastrowid
@@ -1225,8 +1242,8 @@ def import_case_package(data: bytes) -> dict:
             c.execute(
                 "INSERT INTO chat_messages(case_id,role,text,mode,sources,"
                 "created_at) VALUES(?,?,?,?,?,?)",
-                (case_id, msg.get("role"), msg.get("text"), msg.get("mode"),
-                 msg.get("sources"), now))
+                (case_id, msg.get("role"), _enc(msg.get("text")),
+                 msg.get("mode"), msg.get("sources"), now))
         touch_case(c, case_id)
         _audit(case_id, "case_imported", db=c)
     return {"id": case_id, "documents": len(doc_map)}
@@ -1265,7 +1282,8 @@ def update_case(case_id: int, body: CaseUpdate):
         c.execute(
             "UPDATE cases SET client=?, client_phone=?, client_national_id=?, "
             "case_number=?, status=?, notes=?, updated_at=? WHERE id=?",
-            (body.client, body.client_phone, body.client_national_id,
+            (body.client, _enc(body.client_phone),
+             _enc(body.client_national_id),
              body.case_number, body.status, body.notes, now, case_id))
         _audit(case_id, "case_updated", db=c)
     return {"updated": True}
@@ -1447,7 +1465,7 @@ def _save_chat(case_id: int | None, role: str, text: str,
             c.execute(
                 "INSERT INTO chat_messages(case_id,role,text,mode,sources,"
                 "created_at) VALUES(?,?,?,?,?,?)",
-                (case_id, role, text, mode,
+                (case_id, role, _enc(text), mode,
                  json.dumps(sources or [], ensure_ascii=False),
                  datetime.now().isoformat(timespec="seconds")))
     except Exception:
@@ -1466,7 +1484,7 @@ def chat_history(case_id: int):
             src = json.loads(r[3] or "[]")
         except Exception:
             src = []
-        out.append({"role": r[0], "text": r[1], "mode": r[2],
+        out.append({"role": r[0], "text": _dec(r[1]), "mode": r[2],
                     "sources": src, "created_at": r[4]})
     return out
 
@@ -1748,8 +1766,33 @@ _unlocked = False
 AUTH_OPEN_PATHS = {"/api/auth/status", "/api/auth/login"}
 
 
+_PBKDF2_ITERS = 210_000
+
+
 def _pw_hash(password: str, salt: str) -> str:
+    """Legacy salted SHA-256 (kept only to verify old passwords)."""
     return hashlib.sha256(f"{salt}:{password}".encode()).hexdigest()
+
+
+def _pw_store(password: str) -> str:
+    salt = os.urandom(16).hex()
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(),
+                             bytes.fromhex(salt), _PBKDF2_ITERS).hex()
+    return f"pbkdf2${_PBKDF2_ITERS}${salt}${dk}"
+
+
+def _pw_verify(password: str, stored: str) -> bool:
+    if stored.startswith("pbkdf2$"):
+        try:
+            _, iters, salt, dk = stored.split("$")
+            cand = hashlib.pbkdf2_hmac(
+                "sha256", password.encode(), bytes.fromhex(salt),
+                int(iters)).hex()
+            return hmac.compare_digest(cand, dk)
+        except Exception:
+            return False
+    salt, _, digest = stored.partition("$")
+    return hmac.compare_digest(_pw_hash(password, salt), digest)
 
 
 @app.get("/api/auth/status")
@@ -1767,13 +1810,12 @@ class PasswordIn(BaseModel):
 @app.post("/api/auth/set")
 def auth_set(body: PasswordIn):
     global _unlocked
-    if len(body.password) < 4:
-        raise HTTPException(400, "رمز باید دست‌کم ۴ نویسه باشد.")
-    salt = hashlib.sha256(os.urandom(16)).hexdigest()[:16]
+    if len(body.password) < 6:
+        raise HTTPException(400, "رمز باید دست‌کم ۶ نویسه باشد.")
     with conn() as c:
         c.execute("INSERT INTO settings(key,value) VALUES('password_hash',?) "
                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                  (f"{salt}${_pw_hash(body.password, salt)}",))
+                  (_pw_store(body.password),))
     _unlocked = True
     return {"set": True, "unlocked": True}
 
@@ -1787,9 +1829,14 @@ def auth_login(body: PasswordIn):
     if not row:
         _unlocked = True
         return {"unlocked": True}
-    salt, _, digest = row[0].partition("$")
-    if not hmac.compare_digest(_pw_hash(body.password, salt), digest):
+    if not _pw_verify(body.password, row[0]):
         raise HTTPException(401, "رمز نادرست است.")
+    if not row[0].startswith("pbkdf2$"):  # transparent upgrade on login
+        with conn() as c:
+            c.execute("INSERT INTO settings(key,value) "
+                      "VALUES('password_hash',?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (_pw_store(body.password),))
     _unlocked = True
     return {"unlocked": True}
 
@@ -2040,9 +2087,12 @@ def make_backup() -> Path:
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         if DB_PATH.exists():
             z.write(DB_PATH, "app.db")
-        key_file = DATA_DIR / ".vaultkey"
-        if key_file.exists():
-            z.write(key_file, ".vaultkey")  # needed to decrypt the backup
+        for key_name in (".vaultkey.dpapi", ".vaultkey"):
+            key_file = DATA_DIR / key_name
+            if key_file.exists():
+                # needed to decrypt the backup (DPAPI blob only opens
+                # for the same Windows user - by design)
+                z.write(key_file, key_name)
         for f in VAULT_DIR.glob("*"):
             z.write(f, f"vault/{f.name}")
     backups = sorted(BACKUP_DIR.glob("backup-*.zip"))

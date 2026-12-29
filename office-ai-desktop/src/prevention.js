@@ -2,6 +2,8 @@
 // scoring live in the backend prevention engine; this renders its payload.
 (function () {
   const faNum = (n) => String(n ?? '').replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
+      (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
   function urgClass(u) {
     return u === 'overdue' ? 'urg-overdue'
@@ -12,7 +14,7 @@
   function render(root, dash, handlers) {
     const c = dash.counters;
     const alertsHtml = dash.alerts.map((a) =>
-      `<div class="alert ${a.severity}">${a.text}</div>`).join('') ||
+      `<div class="alert ${a.severity}">${esc(a.text)}</div>`).join('') ||
       '<p class="muted">هشداری وجود ندارد.</p>';
 
     const deadlineRows = dash.deadlines.map((d) => {
@@ -23,31 +25,31 @@
            <button class="confirm" data-act="confirm" data-id="${d.id}">تأیید</button>
            <button data-act="reject" data-id="${d.id}">رد</button>`
         : d.status) + ' ' + manage;
-      return `<tr><td>${d.title}</td><td>${d.due_jalali}</td>
+      return `<tr><td>${esc(d.title)}</td><td>${d.due_jalali}</td>
         <td class="${urgClass(d.urgency)}">${d.urgency_fa}${d.days_left !== null && d.days_left !== undefined ? ` (${faNum(d.days_left)} روز)` : ''}</td>
-        <td>${d.source_filename || ''}</td><td>${actions}</td></tr>`;
+        <td>${esc(d.source_filename || '')}</td><td>${actions}</td></tr>`;
     }).join('');
 
     const taskRows = dash.tasks.map((t) =>
-      `<tr><td>${t.title}</td><td>${t.assignee || '—'}</td><td>${t.due_date || '—'}</td>
+      `<tr><td>${esc(t.title)}</td><td>${esc(t.assignee || '—')}</td><td>${t.due_date || '—'}</td>
        <td class="${urgClass(t.urgency)}">${t.status}</td>
        <td>${t.status !== 'done' ? `<button data-act="task-done" data-id="${t.id}">انجام شد</button>` : '✔'}</td></tr>`
     ).join('') || '<tr><td colspan="5" class="muted">وظیفه‌ای ثبت نشده است.</td></tr>';
 
     const recvRows = dash.receivables.map((r) =>
-      `<tr><td>${r.amount_text}</td><td>${r.due_date || '—'}</td>
+      `<tr><td>${esc(r.amount_text)}</td><td>${r.due_date || '—'}</td>
        <td class="${urgClass(r.urgency)}">${r.status === 'paid' ? 'پرداخت‌شده' : 'پرداخت‌نشده'}</td>
        <td>${r.status !== 'paid' ? `<button data-act="recv-paid" data-id="${r.id}">ثبت پرداخت</button>` : '✔'}</td></tr>`
     ).join('') || '<tr><td colspan="4" class="muted">مبلغی یافت نشد.</td></tr>';
 
     const checklistHtml = dash.checklist.map((c2) =>
-      `<div>${c2.ok ? '<span class="check-ok">✔</span>' : '<span class="check-missing">✘ ناقص:</span>'} ${c2.label}</div>`
+      `<div>${c2.ok ? '<span class="check-ok">✔</span>' : '<span class="check-missing">✘ ناقص:</span>'} ${esc(c2.label)}</div>`
     ).join('');
 
     const inconsistenciesHtml = dash.inconsistencies.map((i) =>
-      `<div class="alert warning"><b>${i.field}:</b> ` +
-      i.values.map((v) => `${v.value} (در: ${v.documents.join('، ')})`).join(' در برابر ') +
-      `<br><small>${i.note}</small></div>`).join('') ||
+      `<div class="alert warning"><b>${esc(i.field)}:</b> ` +
+      i.values.map((v) => `${esc(v.value)} (در: ${esc(v.documents.join('، '))})`).join(' در برابر ') +
+      `<br><small>${esc(i.note)}</small></div>`).join('') ||
       '<p class="muted">ناسازگاری‌ای بین اسناد یافت نشد.</p>';
 
     root.innerHTML = `

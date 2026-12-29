@@ -5,6 +5,8 @@
   const FA_MONTHS = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
     'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
   const faNum = (n) => String(n ?? '').replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
+      (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   let calYear, calMonth, casesDocs = [];
 
   function api(path, opts) { return window._api(path, opts); }
@@ -86,10 +88,10 @@
       cell.className = 'cal-cell';
       const items = data.days[String(d).padStart(2, '0')] || [];
       cell.innerHTML = `<span class="cal-day">${faNum(d)}</span>` +
-        items.map((i) => `<span class="cal-item ${i.status}">${i.title}</span>`).join('');
+        items.map((i) => `<span class="cal-item ${i.status}">${esc(i.title)}</span>`).join('');
       cell.onclick = () => {
         $('cal-day-detail').innerHTML = items.length
-          ? items.map((i) => `<div>• ${i.title} — ${i.status} (${i.due})</div>`).join('')
+          ? items.map((i) => `<div>• ${esc(i.title)} — ${esc(i.status)} (${esc(i.due)})</div>`).join('')
           : '<span class="muted">برای این روز مهلتی ثبت نشده است.</span>';
       };
       grid.appendChild(cell);
@@ -104,7 +106,7 @@
     casesDocs = docs;
     ['tool-doc', 'cmp-a', 'cmp-b'].forEach((id) => {
       $(id).innerHTML = docs.map(
-        (d) => `<option value="${d.id}">${d.filename}</option>`).join('');
+        (d) => `<option value="${d.id}">${esc(d.filename)}</option>`).join('');
     });
   }
 
@@ -266,8 +268,8 @@
   async function listBackups() {
     const items = await api('/api/system/backup').catch(() => []);
     $('backup-list').innerHTML = items.map((b) =>
-      `<li><span>${b.name}<br><span class="doc-meta">${faNum(Math.round(b.size / 1024))} کیلوبایت</span></span>
-       <a href="/api/system/backup/${b.name}">دانلود</a></li>`).join('') ||
+      `<li><span>${esc(b.name)}<br><span class="doc-meta">${faNum(Math.round(b.size / 1024))} کیلوبایت</span></span>
+       <a href="/api/system/backup/${encodeURIComponent(b.name)}">دانلود</a></li>`).join('') ||
       '<li class="muted">هنوز پشتیبانی نیست.</li>';
   }
 
