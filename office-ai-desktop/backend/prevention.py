@@ -62,6 +62,118 @@ RE_MONEY = re.compile(
     r"(\d{1,3}(?:,\d{3})+|\d{4,})\s*(ریال|تومان)")
 RE_RELATIVE_DAYS = re.compile(r"(\d{1,3})\s*روز")
 
+# ------------------------------------------------- amounts (money finder)
+# Persian amounts come as: digits+currency, digits+scale+currency
+# (500 میلیون تومان), and fully spelled words (پانصد میلیون تومان).
+# All three are normalized to an integer in the stated currency.
+_FA_UNITS = {"یک": 1, "دو": 2, "سه": 3, "چهار": 4, "پنج": 5, "شش": 6,
+             "هفت": 7, "هشت": 8, "نه": 9}
+_FA_TEENS = {"ده": 10, "یازده": 11, "دوازده": 12, "سیزده": 13,
+             "چهارده": 14, "پانزده": 15, "شانزده": 16, "هفده": 17,
+             "هجده": 18, "نوزده": 19}
+_FA_TENS = {"بیست": 20, "سی": 30, "چهل": 40, "پنجاه": 50, "شصت": 60,
+            "هفتاد": 70, "هشتاد": 80, "نود": 90}
+_FA_HUNDREDS = {"صد": 100, "یکصد": 100, "دویست": 200, "سیصد": 300,
+                "چهارصد": 400, "پانصد": 500, "ششصد": 600, "هفتصد": 700,
+                "هشتصد": 800, "نهصد": 900}
+_FA_SCALES = {"هزار": 10 ** 3, "میلیون": 10 ** 6, "میلیارد": 10 ** 9}
+_FA_NUMVOCAB = {**_FA_UNITS, **_FA_TEENS, **_FA_TENS, **_FA_HUNDREDS,
+                **_FA_SCALES}
+
+RE_MONEY_MULT = re.compile(
+    r"(\d{1,3}(?:,\d{3})+|\d{1,6})\s*(هزار|میلیون|میلیارد)\s*(ریال|تومان)")
+RE_CURRENCY = re.compile(r"(ریال|تومان)")
+
+
+def fa_words_to_int(phrase: str) -> int | None:
+    """'دو هزار و پانصد' -> 2500. None when any token is not a number
+    word (the vocabulary gate is what keeps this precise)."""
+    tokens = [tok for tok in re.split(r"\s+", phrase.strip()) if tok]
+    if not tokens:
+        return None
+    total, current, seen, seen_number = 0, 0, False, False
+    for tok in tokens:
+        if tok == "و":
+            continue
+        if tok not in _FA_NUMVOCAB:
+            return None
+        seen = True
+        value = _FA_NUMVOCAB[tok]
+        if tok in _FA_SCALES:
+            total += (current or 1) * value
+            current = 0
+        else:
+            seen_number = True
+            current += value
+    # a bare scale word ("میلیون تومان") is not an amount
+    return total + current if (seen and seen_number) else None
+
+
+def find_amounts(text: str) -> list[tuple[int, int, int, str, str]]:
+    """All amounts as (start, end, value, currency, raw_text), on
+    digit-normalized text. Longest span wins on overlap."""
+    found: list[tuple[int, int, int, str, str]] = []
+
+    def add(start, end, value, currency, raw):
+        for s2, e2, *_ in found:
+            if start < e2 and s2 < end:  # overlap: keep the longer span
+                if end - start <= e2 - s2:
+                    return
+                found.remove(next(f for f in found
+                                  if f[0] == s2 and f[1] == e2))
+                break
+        found.append((start, end, value, currency, raw))
+
+    for m in RE_MONEY.finditer(text):
+        add(m.start(), m.end(), int(m.group(1).replace(",", "")),
+            m.group(2), m.group(0))
+    for m in RE_MONEY_MULT.finditer(text):
+        add(m.start(), m.end(),
+            int(m.group(1).replace(",", "")) * _FA_SCALES[m.group(2)],
+            m.group(3), m.group(0))
+    for m in RE_CURRENCY.finditer(text):
+        # spelled-out amount right before the currency word
+        head = text[max(0, m.start() - 60):m.start()]
+        tokens = list(re.finditer(r"[^\s]+", head))
+        for take in range(min(8, len(tokens)), 0, -1):
+            part = tokens[-take:]
+            phrase = " ".join(tok.group(0) for tok in part)
+            value = fa_words_to_int(phrase)
+            if value:
+                add(part[0].start() + max(0, m.start() - 60), m.end(),
+                    value, m.group(1), text[part[0].start()
+                    + max(0, m.start() - 60):m.end()])
+                break
+    return sorted(found)
+
+
+# ------------------------------------------- spelled / short-year dates
+_FA_ORDINALS = {"اول": 1, "یکم": 1, "دوم": 2, "سوم": 3, "چهارم": 4,
+                "پنجم": 5, "ششم": 6, "هفتم": 7, "هشتم": 8, "نهم": 9,
+                "دهم": 10, "یازدهم": 11, "دوازدهم": 12, "سیزدهم": 13,
+                "چهاردهم": 14, "پانزدهم": 15, "شانزدهم": 16, "هفدهم": 17,
+                "هجدهم": 18, "نوزدهم": 19, "بیستم": 20, "سی‌ام": 30,
+                "سی ام": 30}
+
+
+def _fa_day_words(phrase: str) -> int | None:
+    phrase = phrase.strip()
+    if phrase in _FA_ORDINALS:
+        return _FA_ORDINALS[phrase]
+    parts = phrase.split()
+    if len(parts) == 3 and parts[1] == "و" and parts[0] in ("بیست", "سی"):
+        unit = _FA_ORDINALS.get(parts[2])
+        if unit and unit < 10:
+            return (20 if parts[0] == "بیست" else 30) + unit
+    return None
+
+
+RE_JALALI_WORDS = re.compile(
+    r"((?:\S+\s+و\s+)?\S+)\s+(" + _MONTH_ALT + r")(?:ماه)?"
+    r"\s+(?:سال\s+)?(1[34]\d{2})")
+RE_JALALI_SHORT = re.compile(
+    r"(?<!\d)(\d{2})[/\-.](\d{1,2})[/\-.](\d{1,2})(?!\d)")
+
 DEADLINE_KEYWORDS = [
     "مهلت پرداخت", "مهلت", "سررسید", "تا تاریخ", "حداکثر تا", "موعد تحویل",
     "تحویل", "پایان قرارداد", "مهلت رفع نقص", "فسخ", "پیگیری", "موعد",
@@ -149,6 +261,24 @@ def find_dates(text_latin: str):
         except ValueError:
             continue
         seen.append((m.start(), m.end(), g, gregorian_to_jalali(g)))
+    for m in RE_JALALI_WORDS.finditer(text_latin):
+        day = _fa_day_words(m.group(1))
+        if not day:
+            continue
+        year = int(m.group(3))
+        g = jalali_to_gregorian(year, FA_MONTHS[m.group(2)], day)
+        if g:
+            seen.append((m.start(), m.end(), g,
+                         f"{year:04d}/{FA_MONTHS[m.group(2)]:02d}/{day:02d}"))
+    for m in RE_JALALI_SHORT.finditer(text_latin):
+        yy, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if not (1 <= mo <= 12 and 1 <= d <= 31):
+            continue
+        year = 1300 + yy if yy >= 90 else 1400 + yy
+        g = jalali_to_gregorian(year, mo, d)
+        if g:
+            seen.append((m.start(), m.end(), g,
+                         f"{year:04d}/{mo:02d}/{d:02d}"))
     seen.sort()
     out, last_end = [], -1
     for item in seen:
@@ -207,16 +337,14 @@ def extract_candidates(conn: sqlite3.Connection, case_id: int) -> dict:
             (case_id, iso, title)).fetchone()[0]
         created_deadlines += 1
 
-    for m in RE_MONEY.finditer(text):
-        amount = int(m.group(1).replace(",", ""))
+    for a_start, a_end, amount, currency, raw in find_amounts(text):
         if amount < 1000:
             continue
-        currency = m.group(2)
-        ctx = _window(text, m.start(), m.end(), 160)
+        ctx = _window(text, a_start, a_end, 160)
         due = None
         best = None
         for start, end, g, _j in dates:
-            dist = abs(start - m.start())
+            dist = abs(start - a_start)
             if best is None or dist < best:
                 best, due = dist, g.isoformat()
         exists = conn.execute(
@@ -227,8 +355,8 @@ def extract_candidates(conn: sqlite3.Connection, case_id: int) -> dict:
         conn.execute(
             "INSERT INTO receivables(case_id,amount,amount_text,currency,due_date,"
             "status,source_document_id) VALUES(?,?,?,?,?,'unpaid',?)",
-            (case_id, amount, digits_to_fa(m.group(0)), currency, due,
-             doc_at(m.start())))
+            (case_id, amount, digits_to_fa(raw), currency, due,
+             doc_at(a_start)))
         created_receivables += 1
 
     conn.execute("UPDATE cases SET updated_at=? WHERE id=?",
@@ -245,7 +373,7 @@ CHECKLIST = [
     ("subject", "موضوع قرارداد",
      lambda t: "موضوع قرارداد" in t or "موضوع:" in t),
     ("amount", "مبلغ قرارداد",
-     lambda t: RE_MONEY.search(digits_to_latin(t)) is not None),
+     lambda t: bool(find_amounts(digits_to_latin(t)))),
     ("date", "تاریخ قرارداد / سند",
      lambda t: len(find_dates(digits_to_latin(t))) > 0),
     ("signatures", "امضای طرفین",
